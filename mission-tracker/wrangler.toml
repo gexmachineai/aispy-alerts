@@ -1,0 +1,13 @@
+name = "mission-tracker"
+main = "src/index.js"
+compatibility_date = "2026-09-08"
+
+# Secrets (set with `wrangler secret put`, never here):
+#   MT_PASSWORD   Basic auth password for user fern
+#   MT_API_KEY    Bearer token for the JSON API
+#   MT_SLUG       Optional. If set, the app is only served at /m/<MT_SLUG>/
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mission-tracker"
+database_id = "REPLACE_ME"

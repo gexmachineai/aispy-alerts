@@ -1,0 +1,5 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
+MT_PASSWORD=change-me
+MT_API_KEY=change-me
+# Optional. If set, the app is only at /m/<slug>/ and / returns 404.
+# MT_SLUG=replace-with-a-long-random-slug
