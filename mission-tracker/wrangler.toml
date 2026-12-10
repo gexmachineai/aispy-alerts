@@ -10,4 +10,4 @@ compatibility_date = "2026-09-08"
 [[d1_databases]]
 binding = "DB"
 database_name = "mission-tracker"
-database_id = "REPLACE_ME"
+database_id = "c39d140f-7aaa-4aaa-b607-4fe9ee2cded1"
