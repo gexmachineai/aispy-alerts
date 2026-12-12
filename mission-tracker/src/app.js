@@ -67,9 +67,22 @@ var enqueueDay = makeQueue();
 var enqueueCfg = makeQueue();
 var enqueueReview = makeQueue();
 
+function apiRoot() {
+  var path = "/";
+  try { path = location.pathname || "/"; } catch (e) {}
+  if (path.charAt(0) !== "/") path = "/" + path;
+  var parts = path.split("/");
+  if (parts.length >= 3 && parts[1] === "m" && parts[2]) return "/m/" + parts[2] + "/";
+  return "/";
+}
+function apiUrl(path) {
+  var tail = String(path || "");
+  if (tail.charAt(0) === "/") tail = tail.slice(1);
+  return apiRoot() + tail;
+}
 function api(path, opt) {
   opt = opt || {};
-  return fetch(path, {
+  return fetch(apiUrl(path), {
     method: opt.method || "GET",
     headers: opt.body ? { "Content-Type": "application/json" } : {},
     body: opt.body,
@@ -338,16 +351,16 @@ function flushKeepalive() {
     if (dayTimer && (pendingDate || S.date)) {
       var date = pendingDate || S.date;
       clearTimeout(dayTimer); dayTimer = null; pendingDate = "";
-      fetch("api/checkin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payloadFor(date)), keepalive: true, cache: "no-store" });
+      fetch(apiUrl("api/checkin"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payloadFor(date)), keepalive: true, cache: "no-store" });
     }
     if (cfgTimer && S.config) {
       clearTimeout(cfgTimer); cfgTimer = null;
-      fetch("api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(configPayload()), keepalive: true, cache: "no-store" });
+      fetch(apiUrl("api/config"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(configPayload()), keepalive: true, cache: "no-store" });
     }
     if (reviewTimer && S.week) {
       clearTimeout(reviewTimer); reviewTimer = null;
       var rev = materializeReview(S.week);
-      fetch("api/review", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ week_of: S.week, wins: rev.wins || "", slipped: rev.slipped || "", next_focus: rev.next_focus || "" }), keepalive: true, cache: "no-store" });
+      fetch(apiUrl("api/review"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ week_of: S.week, wins: rev.wins || "", slipped: rev.slipped || "", next_focus: rev.next_focus || "" }), keepalive: true, cache: "no-store" });
     }
   } catch (e) {}
 }

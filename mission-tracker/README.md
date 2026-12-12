@@ -13,17 +13,17 @@ No day history is seeded. The first request writes the mission, verse, pillars, 
 
 Comparisons are constant-time. Secrets are Worker secrets, not in the repo. Responses send `Cache-Control: no-store` and `X-Robots-Tag: noindex, nofollow`. The page has a matching robots meta tag.
 
-If `MT_SLUG` is set, the app and API live only at `/m/<MT_SLUG>/`. `/` and every other path return 404, with no password prompt. If `MT_SLUG` is unset, the app is at `/` and the API is at `/api/...`.
+The app and API are at the root: `/` and `/api/...`. A request with no valid Basic auth (or, for the API, no valid Bearer token) gets `401` and `WWW-Authenticate: Basic realm="Mission Tracker"`. The HTML page and JSON are not sent until that check passes.
 
-Use a long random slug. It must be one URL segment: letters, digits, `_`, `-`.
+If `MT_SLUG` is set, the same app and API are also available at `/m/<MT_SLUG>/` and `/m/<MT_SLUG>/api/...`. `/m/<MT_SLUG>` redirects to `/m/<MT_SLUG>/`. Any other `/m/<segment>/` returns 404. The slug is one URL segment: letters, digits, `_`, `-`.
 
 ```bash
 export BASE="https://mission-tracker.<account>.workers.dev"
-# When MT_SLUG is set:
+# The slug path still works when MT_SLUG is set:
 # export BASE="https://mission-tracker.<account>.workers.dev/m/$MT_SLUG"
 ```
 
-The browser page calls `api/...` with a relative URL, so Basic auth from the page load covers its own fetches.
+The page calls `/api/...` when it was opened at `/`, and `/m/<slug>/api/...` when it was opened under the slug. Basic auth from the page load covers those fetches.
 
 ## Endpoints
 
@@ -193,7 +193,7 @@ npm run dev
 
 `.dev.vars`, `.wrangler/`, and key files are gitignored.
 
-Open the printed URL and sign in as `fern`. With `MT_SLUG` set in `.dev.vars`, open `/m/<slug>/` instead.
+Open the printed URL and sign in as `fern`. With `MT_SLUG` set, `/` and `/m/<slug>/` both serve the app.
 
 ## Tests
 
@@ -201,4 +201,4 @@ Open the printed URL and sign in as `fern`. With `MT_SLUG` set in `.dev.vars`, o
 npm test
 ```
 
-`node --test` covers Eastern dates, completion rounding, streaks, the NOAA sun times, config/check-in validation, and the slug gate.
+`node --test` covers Eastern dates, completion rounding, streaks, the NOAA sun times, config/check-in validation, root auth, and the slug path.

@@ -623,6 +623,10 @@ export const PAGE_HTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Mission Tracker">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="icon" href="data:,">
 <title>Mission Tracker</title>
 <script>

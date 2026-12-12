@@ -23,7 +23,7 @@ import {
   validateReview,
 } from "../src/logic.js";
 import { SEED } from "../src/seed.js";
-import { basicHeader, routePath, SEC } from "../src/index.js";
+import worker, { basicHeader, routePath, SEC } from "../src/index.js";
 import { PAGE_HTML } from "../src/page.js";
 
 test("addDays crosses months, leap day, and years", () => {
@@ -415,18 +415,22 @@ test("constant-time compare and basic header", () => {
   assert.equal(safeEq(header, basicHeader("fern", "wrong")), false);
 });
 
-test("slug gate: root 404 when MT_SLUG is set, app only under /m/<slug>/", () => {
+test("root stays open when MT_SLUG is set, and /m/<slug>/ still routes", () => {
   assert.equal(routePath("/", {}).type, "app");
   assert.equal(routePath("/api/state", {}).type, "api");
   const env = { MT_SLUG: "long-secret-slug" };
-  assert.equal(routePath("/", env).type, "gone");
-  assert.equal(routePath("/api/state", env).type, "gone");
+  assert.equal(routePath("/", env).type, "app");
+  assert.equal(routePath("/api/state", env).type, "api");
+  assert.equal(routePath("/api/state/", env).path, "/api/state");
   assert.equal(routePath("/m/wrong/api/state", env).type, "gone");
   assert.equal(routePath("/m/long-secret-slug", env).type, "redirect");
   assert.equal(routePath("/m/long-secret-slug/", env).type, "app");
+  assert.equal(routePath("/m/long-secret-slug/api/state", env).path, "/api/state");
   assert.equal(routePath("/m/long-secret-slug/api/day/2026-12-10", env).path, "/api/day/2026-12-10");
-  assert.equal(routePath("/nope", env).type, "gone");
-  assert.equal(routePath("/", { MT_SLUG: "bad slug" }).type, "gone");
+  assert.equal(routePath("/nope", env).type, "miss");
+  assert.equal(routePath("/", { MT_SLUG: "bad slug" }).type, "app");
+  assert.equal(routePath("/api/state", { MT_SLUG: "bad slug" }).type, "api");
+  assert.equal(routePath("/m/bad slug/", { MT_SLUG: "bad slug" }).type, "gone");
 });
 
 test("the page is noindex and its script parses", () => {
@@ -437,6 +441,9 @@ test("the page is noindex and its script parses", () => {
   assert.match(PAGE_HTML, /function sunTimes/);
   assert.match(PAGE_HTML, /function streakStats/);
   assert.match(PAGE_HTML, /function viewBrief/);
+  assert.match(PAGE_HTML, /function apiRoot/);
+  assert.match(PAGE_HTML, /apple-mobile-web-app-title/);
+  assert.match(PAGE_HTML, /<title>Mission Tracker<\/title>/);
   assert.match(PAGE_HTML, /\+ Note idea/);
   assert.match(PAGE_HTML, /data-act="open-project"/);
   assert.match(PAGE_HTML, /steps\.length >= 24/);
@@ -450,4 +457,117 @@ test("the page is noindex and its script parses", () => {
   const parts = PAGE_HTML.split("<script>");
   const src = parts[parts.length - 1].split("</script>")[0];
   assert.doesNotThrow(() => new Function(src));
+});
+
+function memoryDb() {
+  const saved = { config: null };
+  function statement(sql) {
+    const bound = [];
+    const api = {
+      bind(...args) {
+        bound.splice(0, bound.length, ...args);
+        return api;
+      },
+      async run() {
+        if (sql.includes("INSERT INTO config")) saved.config = { body: bound[0] };
+        return { success: true };
+      },
+      async first() {
+        if (sql.includes("FROM config")) return saved.config;
+        return null;
+      },
+      async all() {
+        return { results: [] };
+      },
+    };
+    return api;
+  }
+  return {
+    prepare: statement,
+    async batch() {
+      return [];
+    },
+  };
+}
+
+function authEnv(extra) {
+  return {
+    MT_PASSWORD: "correct horse",
+    MT_API_KEY: "api-key-value",
+    DB: memoryDb(),
+    ...extra,
+  };
+}
+
+test("root / and /api/state require auth, and /m/<slug>/ still accepts the same login", async () => {
+  const env = authEnv();
+  const slugEnv = authEnv({ MT_SLUG: "long-secret-slug" });
+  const basic = { Authorization: basicHeader("fern", "correct horse") };
+  const bearer = { Authorization: "Bearer api-key-value" };
+
+  const pageDenied = await worker.fetch(new Request("https://mission-tracker.example/"), env);
+  assert.equal(pageDenied.status, 401);
+  assert.match(pageDenied.headers.get("WWW-Authenticate"), /Basic realm="Mission Tracker"/);
+  const pageBody = await pageDenied.text();
+  assert.equal(pageBody, "Unauthorized");
+  assert.doesNotMatch(pageBody, /<title>Mission Tracker<\/title>/);
+
+  const pageBad = await worker.fetch(new Request("https://mission-tracker.example/", {
+    headers: { Authorization: basicHeader("fern", "wrong") },
+  }), env);
+  assert.equal(pageBad.status, 401);
+  assert.equal(await pageBad.text(), "Unauthorized");
+
+  const pageBearer = await worker.fetch(new Request("https://mission-tracker.example/", { headers: bearer }), env);
+  assert.equal(pageBearer.status, 401);
+
+  const pageOk = await worker.fetch(new Request("https://mission-tracker.example/", { headers: basic }), env);
+  assert.equal(pageOk.status, 200);
+  assert.match(pageOk.headers.get("Content-Type"), /text\/html/);
+  const html = await pageOk.text();
+  assert.match(html, /<title>Mission Tracker<\/title>/);
+  assert.match(html, /function apiRoot/);
+
+  const apiDenied = await worker.fetch(new Request("https://mission-tracker.example/api/state"), env);
+  assert.equal(apiDenied.status, 401);
+  assert.match(apiDenied.headers.get("WWW-Authenticate"), /Basic realm="Mission Tracker"/);
+  const apiDeniedBody = await apiDenied.text();
+  assert.match(apiDeniedBody, /Unauthorized/);
+  assert.doesNotMatch(apiDeniedBody, /"config"/);
+
+  const apiBasic = await worker.fetch(new Request("https://mission-tracker.example/api/state", { headers: basic }), env);
+  assert.equal(apiBasic.status, 200);
+  const basicJson = await apiBasic.json();
+  assert.equal(basicJson.ok, true);
+  assert.ok(basicJson.config.mission);
+
+  const apiBearer = await worker.fetch(new Request("https://mission-tracker.example/api/state", { headers: bearer }), env);
+  assert.equal(apiBearer.status, 200);
+  assert.equal((await apiBearer.json()).ok, true);
+
+  const rootWithSlug = await worker.fetch(new Request("https://mission-tracker.example/"), slugEnv);
+  assert.equal(rootWithSlug.status, 401);
+  assert.match(rootWithSlug.headers.get("WWW-Authenticate"), /Basic realm="Mission Tracker"/);
+
+  const rootApiWithSlug = await worker.fetch(new Request("https://mission-tracker.example/api/state"), slugEnv);
+  assert.equal(rootApiWithSlug.status, 401);
+
+  const slugRedirect = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug"), slugEnv);
+  assert.equal(slugRedirect.status, 302);
+  assert.equal(slugRedirect.headers.get("Location"), "/m/long-secret-slug/");
+
+  const slugDenied = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug/"), slugEnv);
+  assert.equal(slugDenied.status, 401);
+
+  const slugPage = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug/", { headers: basic }), slugEnv);
+  assert.equal(slugPage.status, 200);
+  assert.match(await slugPage.text(), /<title>Mission Tracker<\/title>/);
+
+  const slugApi = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug/api/state", { headers: bearer }), slugEnv);
+  assert.equal(slugApi.status, 200);
+  assert.equal((await slugApi.json()).ok, true);
+
+  const wrongSlug = await worker.fetch(new Request("https://mission-tracker.example/m/wrong/api/state", { headers: basic }), slugEnv);
+  assert.equal(wrongSlug.status, 404);
+  assert.equal(await wrongSlug.text(), "Not found");
 });
