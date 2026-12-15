@@ -197,3 +197,21 @@ test("the page is noindex and its script parses", () => {
   const src = parts[parts.length - 1].split("</script>")[0];
   assert.doesNotThrow(() => new Function(src));
 });
+
+test("directory is validated, stored, and kept when other config is saved", () => {
+  const directory = [
+    { id: "trading", heading: "Trading", bots: [{ id: "x-buddy", name: "X Buddy", role: "Sentiment scans.", project: "Trading" }] },
+    { id: "all", heading: "Across all projects", bots: [{ id: "dr-eggbot", name: "dr eggbot", role: "On-call builder.", status: "Not installed", link: "grokbot://app/v1/bot-template?id=abc" }] },
+  ];
+  const added = applyConfig(SEED, { directory });
+  assert.equal(added.ok, true);
+  assert.equal(added.config.directory.length, 2);
+  assert.equal(added.config.directory[1].bots[0].link, "grokbot://app/v1/bot-template?id=abc");
+  assert.equal(added.config.mission, SEED.mission);
+  const later = applyConfig(added.config, { mission: "Keep going" });
+  assert.equal(later.ok, true);
+  assert.deepEqual(later.config.directory, added.config.directory);
+  assert.equal(applyConfig(added.config, { directory: [{ id: "BAD ID", heading: "x", bots: [] }] }).ok, false);
+  assert.equal(applyConfig(added.config, { directory: [{ id: "g", heading: "x", bots: [{ id: "b", name: "b", role: "r", link: "javascript:alert(1)" }] }] }).ok, false);
+  assert.equal(applyConfig(added.config, { directory: "nope" }).ok, false);
+});

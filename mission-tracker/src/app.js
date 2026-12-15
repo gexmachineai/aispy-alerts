@@ -406,6 +406,7 @@ function render() {
   else if (S.view === "month") html = viewMonth();
   else if (S.view === "compound") html = viewCompound();
   else if (S.view === "projects") html = viewProjects();
+  else if (S.view === "directory") html = viewDirectory();
   else if (S.view === "sunday") html = viewSunday();
   else html = viewSettings();
   $("main").innerHTML = html;
@@ -674,6 +675,35 @@ function viewProjects() {
     html += '<button type="button" class="btn" style="margin-top:12px" data-act="add-project" data-area="' + esc(area.id) + '">Add project</button></section>';
   });
   html += '<button type="button" class="btn" data-act="add-area">Add area</button></div>';
+  return html;
+}
+
+function viewDirectory() {
+  var groups = Array.isArray(S.config.directory) ? S.config.directory : [];
+  var html = '<div class="stack"><div><p class="kicker">Org view</p><h2>Bot Directory</h2><p class="note">Each bot, its role, and the project it serves.</p></div>';
+  if (!groups.length) html += '<section class="card"><p class="muted">No bots listed yet.</p></section>';
+  groups.forEach(function (g) {
+    var bots = Array.isArray(g.bots) ? g.bots : [];
+    html += '<section class="card"><details class="dir-group" open><summary><span>' + esc(g.heading) + '</span><span class="pct">' + bots.length + '</span></summary>';
+    html += '<ul class="dir-list">';
+    bots.forEach(function (b) {
+      html += '<li class="dir-bot"><div class="dir-head"><span class="dir-name">' + esc(b.name) + '</span>';
+      if (b.status) html += '<span class="dir-tag">' + esc(b.status) + '</span>';
+      html += '</div>';
+      html += '<p class="dir-role">' + esc(b.role) + '</p>';
+      if (b.project) html += '<p class="dir-project">Project: <b>' + esc(b.project) + '</b></p>';
+      if (b.note) html += '<p class="dir-note">' + esc(b.note) + '</p>';
+      if (b.link) {
+        var linkStr = String(b.link); var safe = linkStr.indexOf("grokbot://") === 0 || linkStr.indexOf("https://") === 0;
+        html += '<p class="dir-note" style="margin-bottom:0">Template link (copy if it does not open):</p>';
+        html += safe ? '<a class="dir-link" href="' + esc(b.link) + '">' + esc(b.link) + '</a>' : '<code class="dir-link">' + esc(b.link) + '</code>';
+      }
+      html += '</li>';
+    });
+    if (!bots.length) html += '<li class="muted">No bots in this group.</li>';
+    html += '</ul></details></section>';
+  });
+  html += '</div>';
   return html;
 }
 

@@ -341,6 +341,54 @@ table.month .pillar th {
 .history { display: flex; flex-direction: column; gap: 8px; }
 .history button { text-align: left; border-radius: 12px; }
 .pct { color: var(--faint); font-variant-numeric: tabular-nums; font-size: 13px; }
+
+.dir-group { margin-top: 14px; }
+.dir-group > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  min-height: 44px;
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--faint);
+  border-bottom: 1px solid var(--line);
+}
+.dir-group > summary::-webkit-details-marker { display: none; }
+.dir-group > summary::after { content: "–"; font-size: 16px; }
+.dir-group:not([open]) > summary::after { content: "+"; }
+.dir-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.dir-bot { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.dir-list li:last-child { border-bottom: none; padding-bottom: 2px; }
+.dir-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.dir-name { font-weight: 600; }
+.dir-role { margin: 4px 0 0; color: var(--muted); font-size: 15px; }
+.dir-project { margin: 4px 0 0; font-size: 13px; color: var(--faint); }
+.dir-project b { font-weight: 600; color: var(--muted); }
+.dir-tag {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 1.3;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--good-soft);
+  color: var(--muted);
+}
+.dir-note { margin: 4px 0 0; font-size: 13px; color: var(--faint); }
+.dir-link {
+  display: block;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--accent-2);
+  word-break: break-all;
+  user-select: all;
+  -webkit-user-select: all;
+}
 @media (max-width: 720px) {
   .hero { grid-template-columns: 1fr; }
   .stats { grid-template-columns: 1fr; }
@@ -384,6 +432,7 @@ try {
     <button type="button" data-nav="month">Month</button>
     <button type="button" data-nav="compound">Compound</button>
     <button type="button" data-nav="projects">Projects</button>
+    <button type="button" data-nav="directory">Bots</button>
     <button type="button" data-nav="sunday">Sunday</button>
     <button type="button" data-nav="settings">Settings</button>
   </nav>

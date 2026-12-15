@@ -39,6 +39,12 @@ export const LIMITS = {
   projectsPerArea: 30,
   actionsPerProject: 40,
   objectives: 40,
+  directoryGroups: 12,
+  botsPerGroup: 30,
+  directoryRole: 300,
+  directoryStatus: 120,
+  directoryLink: 300,
+  directoryNote: 500,
   checks: 80,
   rangeDays: 366,
   historyRows: 5000,
@@ -257,7 +263,60 @@ function validateObjectives(items, pillarIds) {
   return { ok: true, value: out };
 }
 
-const CONFIG_KEYS = ["mission", "verse", "location", "timeline", "pillars", "projects", "objectives"];
+function optionalText(value, max, label) {
+  if (value == null) return { ok: true, value: "" };
+  return cleanText(value, max, label, { allowEmpty: true });
+}
+
+function validateDirectory(groups) {
+  if (!Array.isArray(groups)) return { ok: false, error: "directory must be a list" };
+  if (groups.length > LIMITS.directoryGroups) return { ok: false, error: "Too many directory groups" };
+  const gseen = new Set();
+  const bseen = new Set();
+  const out = [];
+  for (const g of groups) {
+    if (!g || typeof g !== "object" || Array.isArray(g)) return { ok: false, error: "directory group is invalid" };
+    const id = needId(g.id, "directory group", gseen);
+    if (!id.ok) return id;
+    const heading = cleanText(g.heading, LIMITS.name, "Directory heading");
+    if (!heading.ok) return heading;
+    if (!Array.isArray(g.bots)) return { ok: false, error: "directory group bots must be a list" };
+    if (g.bots.length > LIMITS.botsPerGroup) return { ok: false, error: "Too many bots in a directory group" };
+    const bots = [];
+    for (const b of g.bots) {
+      if (!b || typeof b !== "object" || Array.isArray(b)) return { ok: false, error: "directory bot is invalid" };
+      const bid = needId(b.id, "directory bot", bseen);
+      if (!bid.ok) return bid;
+      const name = cleanText(b.name, LIMITS.habitName, "Bot name");
+      if (!name.ok) return name;
+      const role = cleanText(b.role, LIMITS.directoryRole, "Bot role");
+      if (!role.ok) return role;
+      const bot = { id: bid.id, name: name.value, role: role.value };
+      for (const [key, max, label] of [
+        ["project", LIMITS.name, "Bot project"],
+        ["status", LIMITS.directoryStatus, "Bot status"],
+        ["note", LIMITS.directoryNote, "Bot note"],
+      ]) {
+        const t = optionalText(b[key], max, label);
+        if (!t.ok) return t;
+        if (t.value) bot[key] = t.value;
+      }
+      const link = optionalText(b.link, LIMITS.directoryLink, "Bot link");
+      if (!link.ok) return link;
+      if (link.value) {
+        if (!/^(grokbot:\/\/|https:\/\/)[^\s]+$/.test(link.value)) {
+          return { ok: false, error: "Bot link must be a grokbot:// or https:// link" };
+        }
+        bot.link = link.value;
+      }
+      bots.push(bot);
+    }
+    out.push({ id: id.id, heading: heading.value, bots });
+  }
+  return { ok: true, value: out };
+}
+
+const CONFIG_KEYS = ["mission", "verse", "location", "timeline", "pillars", "projects", "objectives", "directory"];
 
 export function applyConfig(existing, patch) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return { ok: false, error: "JSON object required" };
@@ -281,6 +340,8 @@ export function applyConfig(existing, patch) {
     projects: base.projects,
     objectives: base.objectives,
   };
+  // Keep any stored directory; only a patch that includes it replaces it.
+  if (base.directory !== undefined) next.directory = base.directory;
   if (patch.mission !== undefined) {
     const mission = cleanText(patch.mission, LIMITS.mission, "Mission", { multiline: true });
     if (!mission.ok) return mission;
@@ -310,6 +371,11 @@ export function applyConfig(existing, patch) {
     const projects = validateProjects(patch.projects);
     if (!projects.ok) return projects;
     next.projects = projects.value;
+  }
+  if (patch.directory !== undefined) {
+    const directory = validateDirectory(patch.directory);
+    if (!directory.ok) return directory;
+    next.directory = directory.value;
   }
   if (!next.mission || !String(next.mission).trim()) return { ok: false, error: "Mission is required" };
   const verse = validateVerse(next.verse);
