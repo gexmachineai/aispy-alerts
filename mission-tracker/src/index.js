@@ -12,6 +12,7 @@ import {
 import { getDay, getState, loadConfig, saveCheckin, saveConfig, saveReview } from "./store.js";
 
 const USER = "fern";
+const AUTH_CHALLENGE = { "WWW-Authenticate": 'Basic realm="Mission Tracker", charset="UTF-8"' };
 
 export const SEC = {
   "Cache-Control": "no-store, private",
@@ -50,18 +51,7 @@ function slugState(env) {
   return { slug: raw };
 }
 
-export function routePath(pathname, env) {
-  const slug = slugState(env);
-  if (slug.error) return { type: "gone" };
-  let rest;
-  if (slug.slug) {
-    const m = /^\/m\/([^/]+)(\/.*)?$/.exec(pathname);
-    if (!m || !safeEq(m[1], slug.slug)) return { type: "gone" };
-    if (!m[2]) return { type: "redirect" };
-    rest = m[2];
-  } else {
-    rest = pathname || "/";
-  }
+function routeRest(rest) {
   if (rest.length > 1 && rest.endsWith("/")) rest = rest.replace(/\/+$/, "");
   if (rest === "" || rest === "/") return { type: "app" };
   if (
@@ -74,6 +64,18 @@ export function routePath(pathname, env) {
     return { type: "api", path: rest };
   }
   return { type: "miss" };
+}
+
+export function routePath(pathname, env) {
+  const path = pathname || "/";
+  const slug = slugState(env);
+  const mounted = /^\/m\/([^/]+)(\/.*)?$/.exec(path);
+  if (mounted) {
+    if (slug.error || !slug.slug || !safeEq(mounted[1], slug.slug)) return { type: "gone" };
+    if (!mounted[2]) return { type: "redirect" };
+    return routeRest(mounted[2]);
+  }
+  return routeRest(path);
 }
 
 function authorized(request, env, mode) {
@@ -182,13 +184,13 @@ export default {
     }
 
     if (routed.type === "api") {
-      if (!authorized(request, env, "api")) return json({ ok: false, error: "Unauthorized" }, 401);
+      if (!authorized(request, env, "api")) return json({ ok: false, error: "Unauthorized" }, 401, AUTH_CHALLENGE);
       return handleApi(request, env, routed.path, url);
     }
 
     if (routed.type === "app") {
       if (!authorized(request, env, "page")) {
-        return text("Unauthorized", 401, { "WWW-Authenticate": 'Basic realm="Mission Tracker", charset="UTF-8"' });
+        return text("Unauthorized", 401, AUTH_CHALLENGE);
       }
       if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
       return new Response(request.method === "HEAD" ? null : PAGE_HTML, {
@@ -198,7 +200,7 @@ export default {
     }
 
     if (!authorized(request, env, "page")) {
-      return text("Unauthorized", 401, { "WWW-Authenticate": 'Basic realm="Mission Tracker", charset="UTF-8"' });
+      return text("Unauthorized", 401, AUTH_CHALLENGE);
     }
     return text("Not found", 404);
   },

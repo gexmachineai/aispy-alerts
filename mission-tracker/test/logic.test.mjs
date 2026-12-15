@@ -5,11 +5,17 @@ import {
   applyConfig,
   daysBetween,
   etDate,
+  groupOpenItems,
+  habitIdsOf,
   isSunday,
+  LIMITS,
   mergeCheckin,
+  nextStepStatus,
   parseDate,
+  projectBriefStats,
   safeEq,
   scoreDay,
+  selectProjectItems,
   streakStats,
   sundayOnOrBefore,
   sunTimes,
@@ -17,7 +23,7 @@ import {
   validateReview,
 } from "../src/logic.js";
 import { SEED } from "../src/seed.js";
-import { basicHeader, routePath, SEC } from "../src/index.js";
+import worker, { basicHeader, routePath, SEC } from "../src/index.js";
 import { PAGE_HTML } from "../src/page.js";
 
 test("addDays crosses months, leap day, and years", () => {
@@ -160,6 +166,244 @@ test("checkin and review validation", () => {
   assert.equal(junk.ok, false);
 });
 
+const legacyProjects = [
+  {
+    id: "trading",
+    name: "Trading",
+    projects: [
+      {
+        id: "book",
+        name: "Book",
+        actions: [{ id: "plan", text: "Read the plan", done: false, color: "red" }],
+      },
+    ],
+  },
+];
+
+const richProjects = [
+  {
+    id: "trading",
+    name: "Trading",
+    projects: [
+      {
+        id: "book",
+        name: "Spanish App",
+        phase: "v1",
+        subtitle: "Build tracker",
+        target: "Launch",
+        session_note: "Last stretch",
+        actions: [
+          { id: "ship", text: "OK sending it live", done: false, hint: " Phone size ", owner: " You " },
+          { id: "fix", text: "Fix the gym notes", done: true, owner: "Cody" },
+        ],
+        steps: [
+          { id: "second", num: 2, title: "Launch", status: "todo", detail: "Ship it" },
+          { id: "first", num: 1, title: "Thin slice", status: "in_progress" },
+        ],
+        items: [
+          { id: "q1", title: "Keep the heatmap?", kind: "question", group: "before_launch", step_id: "first", owner: "You", done: false, detail: "Ask tomorrow" },
+          { id: "t1", title: "Write the brief", kind: "task", group: "before_beta", step_id: "first", done: true },
+          { id: "f1", title: "Edge overflow", kind: "fix", group: "after_launch", step_id: "second", done: false },
+          { id: "d1", title: "Name the phases", kind: "decision", group: "general", done: false },
+        ],
+        changes: [
+          { id: "c1", date: "2026-12-10", text: "Opened the roadmap" },
+          { id: "c2", date: "2026-12-12", text: "Added the session" },
+        ],
+        ideas: [
+          { id: "i1", text: " Pin lessons ", type: "feature", context: "Current session", created_at: "2026-12-12T15:04:05.123Z" },
+          { id: "i2", text: "Old thought", type: "idea", archived: true },
+        ],
+      },
+    ],
+  },
+];
+
+test("legacy project actions round-trip and do not change the daily percentage", () => {
+  const out = applyConfig(SEED, { projects: legacyProjects });
+  assert.equal(out.ok, true);
+  assert.deepEqual(out.config.projects, [
+    {
+      id: "trading",
+      name: "Trading",
+      projects: [
+        {
+          id: "book",
+          name: "Book",
+          actions: [{ id: "plan", text: "Read the plan", done: false }],
+        },
+      ],
+    },
+  ]);
+  const ids = habitIdsOf(out.config);
+  assert.equal(ids.includes("plan"), false);
+  const scored = scoreDay({ wake: true, plan: true }, ids);
+  assert.equal(scored.done, 1);
+  const checked = mergeCheckin(null, { checks: { wake: true, plan: true } }, ids);
+  assert.equal(checked.ok, true);
+  assert.equal(checked.day.habit_done, 1);
+  assert.equal(checked.day.completion_pct, scored.pct);
+  assert.equal(checked.day.checks.plan, true);
+  assert.equal(checked.day.checks.wake, true);
+});
+
+test("roadmap fields validate, normalize, and survive an unrelated config patch", () => {
+  const out = applyConfig(SEED, { projects: richProjects });
+  assert.equal(out.ok, true);
+  const project = out.config.projects[0].projects[0];
+  assert.equal(project.phase, "v1");
+  assert.equal(project.subtitle, "Build tracker");
+  assert.equal(project.target, "Launch");
+  assert.equal(project.session_note, "Last stretch");
+  assert.deepEqual(project.actions, [
+    { id: "ship", text: "OK sending it live", done: false, hint: "Phone size", owner: "You" },
+    { id: "fix", text: "Fix the gym notes", done: true, owner: "Cody" },
+  ]);
+  assert.deepEqual(project.steps.map((step) => step.id), ["first", "second"]);
+  assert.equal(project.steps[0].detail, undefined);
+  assert.equal(project.steps[1].detail, "Ship it");
+  assert.equal(project.ideas[0].text, "Pin lessons");
+  assert.equal(project.ideas[0].context, "Current session");
+  assert.deepEqual(project.ideas[1], { id: "i2", text: "Old thought", type: "idea", context: "General", archived: true });
+  const again = applyConfig(out.config, {
+    location: { name: "Ponte Vedra Beach, FL", lat: 30.2394, lon: -81.3856 },
+  });
+  assert.equal(again.ok, true);
+  assert.deepEqual(again.config.projects, out.config.projects);
+  assert.equal(again.config.location.name, "Ponte Vedra Beach, FL");
+
+  const cleared = applyConfig(SEED, {
+    projects: [
+      {
+        id: "trading",
+        name: "Trading",
+        projects: [
+          {
+            id: "book",
+            name: "Book",
+            phase: "",
+            actions: [{ id: "read", text: "Read", done: false, hint: "  ", owner: "" }],
+            steps: [],
+            items: [],
+            changes: [],
+            ideas: [],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(cleared.ok, true);
+  assert.deepEqual(cleared.config.projects[0].projects[0], {
+    id: "book",
+    name: "Book",
+    actions: [{ id: "read", text: "Read", done: false }],
+  });
+});
+
+test("roadmap validation rejects bad shape and enforces caps", () => {
+  function reject(project, error) {
+    const out = applyConfig(SEED, {
+      projects: [{ id: "trading", name: "Trading", projects: [project] }],
+    });
+    assert.equal(out.ok, false);
+    assert.equal(out.error, error);
+  }
+  const base = { id: "book", name: "Book", actions: [{ id: "read", text: "Read", done: false }] };
+  reject({ id: "book", name: "Book" }, "project actions must be a list");
+  reject({ ...base, actions: [{ id: "read", text: "Read", done: "false" }] }, "next action done must be true or false");
+  reject({ ...base, actions: [{ id: "read", text: "Read", done: false }, { id: "read", text: "Again", done: false }] }, "Duplicate action id");
+  reject({ ...base, steps: [{ id: "a", num: 1, title: "A", status: "active" }] }, "roadmap step status is invalid");
+  reject({ ...base, steps: [{ id: "a", num: 0, title: "A", status: "todo" }] }, "roadmap step number must be an integer from 1 to 999");
+  reject({ ...base, steps: [{ id: "a", num: 1.5, title: "A", status: "todo" }] }, "roadmap step number must be an integer from 1 to 999");
+  reject({
+    ...base,
+    steps: [
+      { id: "a", num: 1, title: "A", status: "todo" },
+      { id: "b", num: 1, title: "B", status: "todo" },
+    ],
+  }, "Duplicate roadmap step number");
+  reject({
+    ...base,
+    steps: [{ id: "a", num: 1, title: "A", status: "todo" }],
+    items: [{ id: "m", title: "Missing", kind: "task", group: "general", step_id: "nope", done: false }],
+  }, "open item step does not match a roadmap step");
+  reject({
+    ...base,
+    items: [{ id: "m", title: "Simplify", kind: "simplify", group: "general", done: false }],
+  }, "open item kind is invalid");
+  reject({
+    ...base,
+    items: [{ id: "m", title: "When", kind: "task", group: "before-launch", done: false }],
+  }, "open item group is invalid");
+  reject({ ...base, changes: [{ id: "c", date: "2026-02-31", text: "Nope" }] }, "recent change date must be YYYY-MM-DD");
+  reject({ ...base, ideas: [{ id: "i", text: "Note", type: "note", context: "General" }] }, "idea type is invalid");
+  reject({ ...base, ideas: [{ id: "i", text: "Note", type: "idea", context: "This week" }] }, "idea context is invalid");
+  reject({ ...base, ideas: [{ id: "i", text: "Note", type: "idea", archived: "yes" }] }, "idea archived must be true or false");
+  reject({ ...base, ideas: [{ id: "i", text: "Note", type: "idea", created_at: "yesterday" }] }, "idea time is invalid");
+  reject({ ...base, actions: [{ id: "read", text: "Read", done: false, owner: "x".repeat(25) }] }, "Owner is too long");
+  const steps = [];
+  for (let n = 1; n <= LIMITS.stepsPerProject + 1; n++) {
+    steps.push({ id: `s${n}`, num: n, title: "Step", status: "todo" });
+  }
+  reject({ ...base, steps }, "Too many roadmap steps");
+});
+
+test("brief stats, step cycling, and item filters stay off the habit score", () => {
+  assert.equal(nextStepStatus("todo"), "in_progress");
+  assert.equal(nextStepStatus("in_progress"), "done");
+  assert.equal(nextStepStatus("done"), "todo");
+  assert.equal(nextStepStatus("active"), "todo");
+
+  const project = applyConfig(SEED, { projects: richProjects }).config.projects[0].projects[0];
+  const stats = projectBriefStats(project);
+  assert.equal(stats.stepsDone, 0);
+  assert.equal(stats.stepsTotal, 2);
+  assert.equal(stats.openItems, 3);
+  assert.equal(stats.openBefore, 1);
+  assert.equal(stats.openAfter, 1);
+  assert.equal(stats.openGeneral, 1);
+  assert.equal(stats.sessionDone, 1);
+  assert.equal(stats.sessionTotal, 2);
+  assert.equal(stats.currentId, "first");
+  assert.deepEqual(stats.hereIds, ["first"]);
+
+  const open = selectProjectItems(project, { stepId: "first", kind: "all", done: false });
+  assert.deepEqual(open.map((item) => item.id), ["q1"]);
+  const done = selectProjectItems(project, { stepId: "first", kind: "question", done: true });
+  assert.deepEqual(done, []);
+  const questions = selectProjectItems(project, { kind: "question", done: false });
+  assert.deepEqual(questions.map((item) => item.id), ["q1"]);
+  const groups = groupOpenItems(selectProjectItems(project, { done: false }));
+  assert.deepEqual(groups.map((group) => group.id), ["before_launch", "after_launch", "general"]);
+  assert.equal(groups[0].label, "Before launch");
+  assert.deepEqual(groups[0].items.map((item) => item.id), ["q1"]);
+
+  const markers = projectBriefStats({
+    steps: [
+      { id: "a", num: 2, title: "Later", status: "in_progress" },
+      { id: "b", num: 1, title: "Now", status: "in_progress" },
+      { id: "c", num: 3, title: "Done", status: "done" },
+    ],
+  });
+  assert.deepEqual(markers.hereIds, ["a", "b"]);
+  assert.equal(markers.currentId, "b");
+  assert.equal(markers.stepsDone, 1);
+
+  const nextOpen = projectBriefStats({
+    steps: [
+      { id: "c", num: 3, title: "Later", status: "todo" },
+      { id: "a", num: 1, title: "First", status: "done" },
+      { id: "b", num: 2, title: "Next", status: "todo" },
+    ],
+  });
+  assert.deepEqual(nextOpen.hereIds, ["b"]);
+  assert.equal(nextOpen.currentTitle, "Next");
+  assert.deepEqual(projectBriefStats({ steps: [{ id: "a", num: 1, title: "Done", status: "done" }] }).hereIds, []);
+
+  const ids = habitIdsOf(applyConfig(SEED, { projects: richProjects }).config);
+  assert.equal(scoreDay({ ship: true, fix: true, q1: true }, ids).done, 0);
+});
+
 test("constant-time compare and basic header", () => {
   assert.equal(safeEq("Basic abc", "Basic abc"), true);
   assert.equal(safeEq("Basic abc", "Basic abd"), false);
@@ -171,18 +415,22 @@ test("constant-time compare and basic header", () => {
   assert.equal(safeEq(header, basicHeader("fern", "wrong")), false);
 });
 
-test("slug gate: root 404 when MT_SLUG is set, app only under /m/<slug>/", () => {
+test("root stays open when MT_SLUG is set, and /m/<slug>/ still routes", () => {
   assert.equal(routePath("/", {}).type, "app");
   assert.equal(routePath("/api/state", {}).type, "api");
   const env = { MT_SLUG: "long-secret-slug" };
-  assert.equal(routePath("/", env).type, "gone");
-  assert.equal(routePath("/api/state", env).type, "gone");
+  assert.equal(routePath("/", env).type, "app");
+  assert.equal(routePath("/api/state", env).type, "api");
+  assert.equal(routePath("/api/state/", env).path, "/api/state");
   assert.equal(routePath("/m/wrong/api/state", env).type, "gone");
   assert.equal(routePath("/m/long-secret-slug", env).type, "redirect");
   assert.equal(routePath("/m/long-secret-slug/", env).type, "app");
+  assert.equal(routePath("/m/long-secret-slug/api/state", env).path, "/api/state");
   assert.equal(routePath("/m/long-secret-slug/api/day/2026-12-10", env).path, "/api/day/2026-12-10");
-  assert.equal(routePath("/nope", env).type, "gone");
-  assert.equal(routePath("/", { MT_SLUG: "bad slug" }).type, "gone");
+  assert.equal(routePath("/nope", env).type, "miss");
+  assert.equal(routePath("/", { MT_SLUG: "bad slug" }).type, "app");
+  assert.equal(routePath("/api/state", { MT_SLUG: "bad slug" }).type, "api");
+  assert.equal(routePath("/m/bad slug/", { MT_SLUG: "bad slug" }).type, "gone");
 });
 
 test("the page is noindex and its script parses", () => {
@@ -192,8 +440,134 @@ test("the page is noindex and its script parses", () => {
   assert.match(SEC["Cache-Control"], /no-store/);
   assert.match(PAGE_HTML, /function sunTimes/);
   assert.match(PAGE_HTML, /function streakStats/);
+  assert.match(PAGE_HTML, /function viewBrief/);
+  assert.match(PAGE_HTML, /function apiRoot/);
+  assert.match(PAGE_HTML, /apple-mobile-web-app-title/);
+  assert.match(PAGE_HTML, /<title>Mission Tracker<\/title>/);
+  assert.match(PAGE_HTML, /\+ Note idea/);
+  assert.match(PAGE_HTML, /data-act="open-project"/);
+  assert.match(PAGE_HTML, /steps\.length >= 24/);
+  assert.match(PAGE_HTML, /items\.length >= 50/);
+  assert.match(PAGE_HTML, /ideas\.length >= 50/);
+  assert.equal(LIMITS.stepsPerProject, 24);
+  assert.equal(LIMITS.itemsPerProject, 50);
+  assert.equal(LIMITS.ideasPerProject, 50);
+  assert.equal(LIMITS.bodyBytes, 262144);
   assert.doesNotMatch(PAGE_HTML, /MT_PASSWORD|MT_API_KEY/);
   const parts = PAGE_HTML.split("<script>");
   const src = parts[parts.length - 1].split("</script>")[0];
   assert.doesNotThrow(() => new Function(src));
+});
+
+function memoryDb() {
+  const saved = { config: null };
+  function statement(sql) {
+    const bound = [];
+    const api = {
+      bind(...args) {
+        bound.splice(0, bound.length, ...args);
+        return api;
+      },
+      async run() {
+        if (sql.includes("INSERT INTO config")) saved.config = { body: bound[0] };
+        return { success: true };
+      },
+      async first() {
+        if (sql.includes("FROM config")) return saved.config;
+        return null;
+      },
+      async all() {
+        return { results: [] };
+      },
+    };
+    return api;
+  }
+  return {
+    prepare: statement,
+    async batch() {
+      return [];
+    },
+  };
+}
+
+function authEnv(extra) {
+  return {
+    MT_PASSWORD: "correct horse",
+    MT_API_KEY: "api-key-value",
+    DB: memoryDb(),
+    ...extra,
+  };
+}
+
+test("root / and /api/state require auth, and /m/<slug>/ still accepts the same login", async () => {
+  const env = authEnv();
+  const slugEnv = authEnv({ MT_SLUG: "long-secret-slug" });
+  const basic = { Authorization: basicHeader("fern", "correct horse") };
+  const bearer = { Authorization: "Bearer api-key-value" };
+
+  const pageDenied = await worker.fetch(new Request("https://mission-tracker.example/"), env);
+  assert.equal(pageDenied.status, 401);
+  assert.match(pageDenied.headers.get("WWW-Authenticate"), /Basic realm="Mission Tracker"/);
+  const pageBody = await pageDenied.text();
+  assert.equal(pageBody, "Unauthorized");
+  assert.doesNotMatch(pageBody, /<title>Mission Tracker<\/title>/);
+
+  const pageBad = await worker.fetch(new Request("https://mission-tracker.example/", {
+    headers: { Authorization: basicHeader("fern", "wrong") },
+  }), env);
+  assert.equal(pageBad.status, 401);
+  assert.equal(await pageBad.text(), "Unauthorized");
+
+  const pageBearer = await worker.fetch(new Request("https://mission-tracker.example/", { headers: bearer }), env);
+  assert.equal(pageBearer.status, 401);
+
+  const pageOk = await worker.fetch(new Request("https://mission-tracker.example/", { headers: basic }), env);
+  assert.equal(pageOk.status, 200);
+  assert.match(pageOk.headers.get("Content-Type"), /text\/html/);
+  const html = await pageOk.text();
+  assert.match(html, /<title>Mission Tracker<\/title>/);
+  assert.match(html, /function apiRoot/);
+
+  const apiDenied = await worker.fetch(new Request("https://mission-tracker.example/api/state"), env);
+  assert.equal(apiDenied.status, 401);
+  assert.match(apiDenied.headers.get("WWW-Authenticate"), /Basic realm="Mission Tracker"/);
+  const apiDeniedBody = await apiDenied.text();
+  assert.match(apiDeniedBody, /Unauthorized/);
+  assert.doesNotMatch(apiDeniedBody, /"config"/);
+
+  const apiBasic = await worker.fetch(new Request("https://mission-tracker.example/api/state", { headers: basic }), env);
+  assert.equal(apiBasic.status, 200);
+  const basicJson = await apiBasic.json();
+  assert.equal(basicJson.ok, true);
+  assert.ok(basicJson.config.mission);
+
+  const apiBearer = await worker.fetch(new Request("https://mission-tracker.example/api/state", { headers: bearer }), env);
+  assert.equal(apiBearer.status, 200);
+  assert.equal((await apiBearer.json()).ok, true);
+
+  const rootWithSlug = await worker.fetch(new Request("https://mission-tracker.example/"), slugEnv);
+  assert.equal(rootWithSlug.status, 401);
+  assert.match(rootWithSlug.headers.get("WWW-Authenticate"), /Basic realm="Mission Tracker"/);
+
+  const rootApiWithSlug = await worker.fetch(new Request("https://mission-tracker.example/api/state"), slugEnv);
+  assert.equal(rootApiWithSlug.status, 401);
+
+  const slugRedirect = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug"), slugEnv);
+  assert.equal(slugRedirect.status, 302);
+  assert.equal(slugRedirect.headers.get("Location"), "/m/long-secret-slug/");
+
+  const slugDenied = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug/"), slugEnv);
+  assert.equal(slugDenied.status, 401);
+
+  const slugPage = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug/", { headers: basic }), slugEnv);
+  assert.equal(slugPage.status, 200);
+  assert.match(await slugPage.text(), /<title>Mission Tracker<\/title>/);
+
+  const slugApi = await worker.fetch(new Request("https://mission-tracker.example/m/long-secret-slug/api/state", { headers: bearer }), slugEnv);
+  assert.equal(slugApi.status, 200);
+  assert.equal((await slugApi.json()).ok, true);
+
+  const wrongSlug = await worker.fetch(new Request("https://mission-tracker.example/m/wrong/api/state", { headers: basic }), slugEnv);
+  assert.equal(wrongSlug.status, 404);
+  assert.equal(await wrongSlug.text(), "Not found");
 });
