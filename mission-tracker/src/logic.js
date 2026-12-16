@@ -1,7 +1,7 @@
 import { PURE_SOURCE } from "./pure.js";
 
 const pure = new Function(
-  `${PURE_SOURCE}\nreturn { addDays, parseDate, etDate, daysBetween, weekday, isSunday, sundayOnOrBefore, scoreDay, streakStats, sunTimes, formatClock, tzOffsetHours };`
+  `${PURE_SOURCE}\nreturn { addDays, parseDate, etDate, daysBetween, weekday, isSunday, sundayOnOrBefore, scoreDay, streakStats, sunTimes, formatClock, tzOffsetHours, ROADMAP, nextStepStatus, projectBriefStats, selectProjectItems, groupOpenItems };`
 )();
 
 export const addDays = pure.addDays;
@@ -16,9 +16,14 @@ export const streakStats = pure.streakStats;
 export const sunTimes = pure.sunTimes;
 export const formatClock = pure.formatClock;
 export const tzOffsetHours = pure.tzOffsetHours;
+export const ROADMAP = pure.ROADMAP;
+export const nextStepStatus = pure.nextStepStatus;
+export const projectBriefStats = pure.projectBriefStats;
+export const selectProjectItems = pure.selectProjectItems;
+export const groupOpenItems = pure.groupOpenItems;
 
 export const LIMITS = {
-  bodyBytes: 65536,
+  bodyBytes: 262144,
   mission: 2000,
   verseRef: 80,
   verseText: 500,
@@ -49,6 +54,22 @@ export const LIMITS = {
   rangeDays: 366,
   historyRows: 5000,
   reviewRows: 200,
+  hint: 160,
+  owner: 24,
+  phase: 80,
+  subtitle: 140,
+  target: 48,
+  sessionNote: 160,
+  stepTitle: 80,
+  stepDetail: 400,
+  stepsPerProject: 24,
+  itemTitle: 160,
+  itemDetail: 800,
+  itemsPerProject: 50,
+  changeText: 300,
+  changesPerProject: 40,
+  ideaText: 2000,
+  ideasPerProject: 50,
 };
 
 const ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -202,6 +223,199 @@ function validatePillars(pillars) {
   return { ok: true, value: out };
 }
 
+function optText(value, max, label, multiline) {
+  if (value == null) return { ok: true, value: "" };
+  const text = cleanText(value, max, label, { allowEmpty: true, multiline: !!multiline });
+  if (!text.ok) return text;
+  return { ok: true, value: multiline ? text.value.trim() : text.value };
+}
+
+function putText(obj, key, value) {
+  if (value) obj[key] = value;
+}
+
+const STAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+
+function validStamp(value) {
+  if (typeof value !== "string" || !STAMP_RE.test(value)) return false;
+  if (!parseDate(value.slice(0, 10))) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms);
+}
+
+function validateActions(actions) {
+  if (!Array.isArray(actions)) return { ok: false, error: "project actions must be a list" };
+  if (actions.length > LIMITS.actionsPerProject) return { ok: false, error: "Too many next actions" };
+  const seen = new Set();
+  const out = [];
+  for (const act of actions) {
+    if (!act || typeof act !== "object" || Array.isArray(act)) return { ok: false, error: "next action is invalid" };
+    const id = needId(act.id, "action", seen);
+    if (!id.ok) return id;
+    const text = cleanText(act.text, LIMITS.action, "Next action");
+    if (!text.ok) return text;
+    if (typeof act.done !== "boolean") return { ok: false, error: "next action done must be true or false" };
+    const hint = optText(act.hint, LIMITS.hint, "Action hint");
+    if (!hint.ok) return hint;
+    const owner = optText(act.owner, LIMITS.owner, "Owner");
+    if (!owner.ok) return owner;
+    const row = { id: id.id, text: text.value, done: act.done };
+    putText(row, "hint", hint.value);
+    putText(row, "owner", owner.value);
+    out.push(row);
+  }
+  return { ok: true, value: out };
+}
+
+function validateSteps(steps) {
+  if (steps == null) return { ok: true, value: [] };
+  if (!Array.isArray(steps)) return { ok: false, error: "roadmap steps must be a list" };
+  if (steps.length > LIMITS.stepsPerProject) return { ok: false, error: "Too many roadmap steps" };
+  const seen = new Set();
+  const nums = new Set();
+  const out = [];
+  for (const step of steps) {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return { ok: false, error: "roadmap step is invalid" };
+    const id = needId(step.id, "step", seen);
+    if (!id.ok) return id;
+    if (typeof step.num !== "number" || !Number.isInteger(step.num) || step.num < 1 || step.num > 999) {
+      return { ok: false, error: "roadmap step number must be an integer from 1 to 999" };
+    }
+    if (nums.has(step.num)) return { ok: false, error: "Duplicate roadmap step number" };
+    nums.add(step.num);
+    const title = cleanText(step.title, LIMITS.stepTitle, "Roadmap step");
+    if (!title.ok) return title;
+    const detail = optText(step.detail, LIMITS.stepDetail, "Roadmap step detail", true);
+    if (!detail.ok) return detail;
+    if (!ROADMAP.stepStatus.includes(step.status)) return { ok: false, error: "roadmap step status is invalid" };
+    const row = { id: id.id, num: step.num, title: title.value, status: step.status };
+    putText(row, "detail", detail.value);
+    out.push(row);
+  }
+  out.sort((a, b) => a.num - b.num);
+  return { ok: true, value: out };
+}
+
+function validateItems(items, stepIds) {
+  if (items == null) return { ok: true, value: [] };
+  if (!Array.isArray(items)) return { ok: false, error: "open items must be a list" };
+  if (items.length > LIMITS.itemsPerProject) return { ok: false, error: "Too many open items" };
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false, error: "open item is invalid" };
+    const id = needId(item.id, "item", seen);
+    if (!id.ok) return id;
+    const title = cleanText(item.title, LIMITS.itemTitle, "Item title");
+    if (!title.ok) return title;
+    const detail = optText(item.detail, LIMITS.itemDetail, "Item detail", true);
+    if (!detail.ok) return detail;
+    if (!ROADMAP.kinds.includes(item.kind)) return { ok: false, error: "open item kind is invalid" };
+    if (!ROADMAP.groups.includes(item.group)) return { ok: false, error: "open item group is invalid" };
+    let stepId = "";
+    if (item.step_id != null && item.step_id !== "") {
+      if (typeof item.step_id !== "string" || !ID_RE.test(item.step_id) || !stepIds.has(item.step_id)) {
+        return { ok: false, error: "open item step does not match a roadmap step" };
+      }
+      stepId = item.step_id;
+    }
+    const owner = optText(item.owner, LIMITS.owner, "Owner");
+    if (!owner.ok) return owner;
+    if (typeof item.done !== "boolean") return { ok: false, error: "open item done must be true or false" };
+    const row = { id: id.id, title: title.value, kind: item.kind, group: item.group, done: item.done };
+    putText(row, "detail", detail.value);
+    putText(row, "step_id", stepId);
+    putText(row, "owner", owner.value);
+    out.push(row);
+  }
+  return { ok: true, value: out };
+}
+
+function validateChanges(changes) {
+  if (changes == null) return { ok: true, value: [] };
+  if (!Array.isArray(changes)) return { ok: false, error: "recent changes must be a list" };
+  if (changes.length > LIMITS.changesPerProject) return { ok: false, error: "Too many recent changes" };
+  const seen = new Set();
+  const out = [];
+  for (const change of changes) {
+    if (!change || typeof change !== "object" || Array.isArray(change)) return { ok: false, error: "recent change is invalid" };
+    const id = needId(change.id, "change", seen);
+    if (!id.ok) return id;
+    const date = parseDate(change.date);
+    if (!date) return { ok: false, error: "recent change date must be YYYY-MM-DD" };
+    const text = cleanText(change.text, LIMITS.changeText, "Recent change");
+    if (!text.ok) return text;
+    out.push({ id: id.id, date, text: text.value });
+  }
+  return { ok: true, value: out };
+}
+
+function validateIdeas(ideas) {
+  if (ideas == null) return { ok: true, value: [] };
+  if (!Array.isArray(ideas)) return { ok: false, error: "ideas must be a list" };
+  if (ideas.length > LIMITS.ideasPerProject) return { ok: false, error: "Too many ideas" };
+  const seen = new Set();
+  const out = [];
+  for (const idea of ideas) {
+    if (!idea || typeof idea !== "object" || Array.isArray(idea)) return { ok: false, error: "idea is invalid" };
+    const id = needId(idea.id, "idea", seen);
+    if (!id.ok) return id;
+    const text = optText(idea.text, LIMITS.ideaText, "Idea", true);
+    if (!text.ok) return text;
+    if (!text.value) return { ok: false, error: "Idea is required" };
+    if (!ROADMAP.ideaTypes.includes(idea.type)) return { ok: false, error: "idea type is invalid" };
+    const context = idea.context == null || idea.context === "" ? "General" : idea.context;
+    if (!ROADMAP.ideaContexts.includes(context)) return { ok: false, error: "idea context is invalid" };
+    if (idea.created_at != null && idea.created_at !== "" && !validStamp(idea.created_at)) {
+      return { ok: false, error: "idea time is invalid" };
+    }
+    if (idea.archived != null && typeof idea.archived !== "boolean") {
+      return { ok: false, error: "idea archived must be true or false" };
+    }
+    const row = { id: id.id, text: text.value, type: idea.type, context };
+    if (idea.created_at) row.created_at = idea.created_at;
+    if (idea.archived === true) row.archived = true;
+    out.push(row);
+  }
+  return { ok: true, value: out };
+}
+
+function validateOneProject(proj, seen) {
+  if (!proj || typeof proj !== "object" || Array.isArray(proj)) return { ok: false, error: "project is invalid" };
+  const id = needId(proj.id, "project", seen);
+  if (!id.ok) return id;
+  const name = cleanText(proj.name, LIMITS.habitName, "Project name");
+  if (!name.ok) return name;
+  const phase = optText(proj.phase, LIMITS.phase, "Phase");
+  if (!phase.ok) return phase;
+  const subtitle = optText(proj.subtitle, LIMITS.subtitle, "Subtitle");
+  if (!subtitle.ok) return subtitle;
+  const target = optText(proj.target, LIMITS.target, "Target");
+  if (!target.ok) return target;
+  const sessionNote = optText(proj.session_note, LIMITS.sessionNote, "Session note");
+  if (!sessionNote.ok) return sessionNote;
+  const actions = validateActions(proj.actions);
+  if (!actions.ok) return actions;
+  const steps = validateSteps(proj.steps);
+  if (!steps.ok) return steps;
+  const items = validateItems(proj.items, new Set(steps.value.map((step) => step.id)));
+  if (!items.ok) return items;
+  const changes = validateChanges(proj.changes);
+  if (!changes.ok) return changes;
+  const ideas = validateIdeas(proj.ideas);
+  if (!ideas.ok) return ideas;
+  const row = { id: id.id, name: name.value, actions: actions.value };
+  putText(row, "phase", phase.value);
+  putText(row, "subtitle", subtitle.value);
+  putText(row, "target", target.value);
+  putText(row, "session_note", sessionNote.value);
+  if (steps.value.length) row.steps = steps.value;
+  if (items.value.length) row.items = items.value;
+  if (changes.value.length) row.changes = changes.value;
+  if (ideas.value.length) row.ideas = ideas.value;
+  return { ok: true, value: row };
+}
+
 function validateProjects(areas) {
   if (!Array.isArray(areas)) return { ok: false, error: "projects must be a list" };
   if (areas.length > LIMITS.areas) return { ok: false, error: "Too many project areas" };
@@ -218,25 +432,9 @@ function validateProjects(areas) {
     const pseen = new Set();
     const projects = [];
     for (const proj of area.projects) {
-      if (!proj || typeof proj !== "object" || Array.isArray(proj)) return { ok: false, error: "project is invalid" };
-      const pid = needId(proj.id, "project", pseen);
-      if (!pid.ok) return pid;
-      const pname = cleanText(proj.name, LIMITS.habitName, "Project name");
-      if (!pname.ok) return pname;
-      if (!Array.isArray(proj.actions)) return { ok: false, error: "project actions must be a list" };
-      if (proj.actions.length > LIMITS.actionsPerProject) return { ok: false, error: "Too many next actions" };
-      const seenAct = new Set();
-      const actions = [];
-      for (const act of proj.actions) {
-        if (!act || typeof act !== "object" || Array.isArray(act)) return { ok: false, error: "next action is invalid" };
-        const aid = needId(act.id, "action", seenAct);
-        if (!aid.ok) return aid;
-        const text = cleanText(act.text, LIMITS.action, "Next action");
-        if (!text.ok) return text;
-        if (typeof act.done !== "boolean") return { ok: false, error: "next action done must be true or false" };
-        actions.push({ id: aid.id, text: text.value, done: act.done });
-      }
-      projects.push({ id: pid.id, name: pname.value, actions });
+      const one = validateOneProject(proj, pseen);
+      if (!one.ok) return one;
+      projects.push(one.value);
     }
     out.push({ id: id.id, name: name.value, projects });
   }

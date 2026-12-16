@@ -1,6 +1,8 @@
 -- Mission Tracker. Apply with:
 --   npx wrangler d1 execute mission-tracker --remote --file=./schema.sql
 -- The worker also creates these tables on first use.
+-- Roadmaps, session tasks, open items, changelog entries, and the idea bank
+-- live in config.body (the projects JSON), not in their own tables.
 
 CREATE TABLE IF NOT EXISTS config (
   id INTEGER PRIMARY KEY CHECK (id = 1),

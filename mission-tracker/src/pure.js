@@ -261,4 +261,112 @@ function sunTimes(dateISO, lat, lon) {
     sunset: formatClock(setMin)
   };
 }
+
+var ROADMAP = {
+  stepStatus: ["todo", "in_progress", "done"],
+  stepStatusLabel: { todo: "Not started", in_progress: "In progress", done: "Done" },
+  kinds: ["task", "decision", "fix", "question"],
+  kindLabel: { task: "Task", decision: "Decision", fix: "Fix", question: "Question" },
+  groups: ["before_beta", "before_launch", "after_launch", "general"],
+  groupLabel: {
+    before_beta: "Before beta",
+    before_launch: "Before launch",
+    after_launch: "After launch",
+    general: "General"
+  },
+  ideaTypes: ["idea", "feature", "tweak", "bug"],
+  ideaTypeLabel: { idea: "Idea", feature: "Feature", tweak: "Tweak", bug: "Bug" },
+  ideaContexts: ["General", "Current session", "Roadmap", "Open items", "Watch-outs"]
+};
+
+function nextStepStatus(status) {
+  var list = ROADMAP.stepStatus;
+  var i = list.indexOf(status);
+  if (i < 0) return list[0];
+  return list[(i + 1) % list.length];
+}
+
+function projectBriefStats(project) {
+  var steps = (project && project.steps) || [];
+  var items = (project && project.items) || [];
+  var actions = (project && project.actions) || [];
+  var doneSteps = 0;
+  var current = null;
+  var fallback = null;
+  var here = [];
+  var i;
+  for (i = 0; i < steps.length; i++) {
+    var step = steps[i];
+    if (step.status === "done") {
+      doneSteps++;
+      continue;
+    }
+    if (step.status === "in_progress") {
+      here.push(step.id);
+      if (!current || step.num < current.num) current = step;
+    }
+    if (!fallback || step.num < fallback.num) fallback = step;
+  }
+  if (!here.length && fallback) here.push(fallback.id);
+  if (!current) current = fallback;
+  var open = 0;
+  var before = 0;
+  var after = 0;
+  var general = 0;
+  var sessionDone = 0;
+  for (i = 0; i < items.length; i++) {
+    if (items[i].done === true) continue;
+    open++;
+    if (items[i].group === "after_launch") after++;
+    else if (items[i].group === "before_beta" || items[i].group === "before_launch") before++;
+    else general++;
+  }
+  for (i = 0; i < actions.length; i++) if (actions[i].done === true) sessionDone++;
+  return {
+    stepsDone: doneSteps,
+    stepsTotal: steps.length,
+    openItems: open,
+    openBefore: before,
+    openAfter: after,
+    openGeneral: general,
+    sessionDone: sessionDone,
+    sessionTotal: actions.length,
+    phase: (project && project.phase) || "",
+    currentTitle: current ? current.title : "",
+    currentId: current ? current.id : "",
+    hereIds: here
+  };
+}
+
+function selectProjectItems(project, opts) {
+  var stepId = (opts && opts.stepId) || "";
+  var kind = (opts && opts.kind) || "all";
+  var wantDone = !!(opts && opts.done);
+  var items = (project && project.items) || [];
+  var out = [];
+  for (var i = 0; i < items.length; i++) {
+    var item = items[i];
+    if ((item.done === true) !== wantDone) continue;
+    if (kind !== "all" && item.kind !== kind) continue;
+    if (stepId && item.step_id !== stepId) continue;
+    out.push(item);
+  }
+  return out;
+}
+
+function groupOpenItems(items) {
+  var buckets = {};
+  var g;
+  for (g = 0; g < ROADMAP.groups.length; g++) buckets[ROADMAP.groups[g]] = [];
+  for (var i = 0; i < items.length; i++) {
+    var id = buckets[items[i].group] ? items[i].group : "general";
+    buckets[id].push(items[i]);
+  }
+  var groups = [];
+  for (g = 0; g < ROADMAP.groups.length; g++) {
+    var key = ROADMAP.groups[g];
+    if (buckets[key].length) groups.push({ id: key, label: ROADMAP.groupLabel[key], items: buckets[key] });
+  }
+  return groups;
+}
 `;

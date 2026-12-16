@@ -13,7 +13,20 @@ var S = {
   week: "",
   view: "today",
   heatDate: "",
-  status: "saved"
+  status: "saved",
+  openArea: "",
+  openProject: "",
+  stepFilter: "",
+  kindFilter: "all",
+  ideaFilter: "all",
+  sheetOpen: false,
+  focusSheet: false,
+  ideaText: "",
+  ideaType: "idea",
+  ideaContext: "General",
+  sheetError: "",
+  drawers: { done: false, log: false },
+  openRows: {}
 };
 var dayTimer = null;
 var pendingDate = "";
@@ -54,9 +67,22 @@ var enqueueDay = makeQueue();
 var enqueueCfg = makeQueue();
 var enqueueReview = makeQueue();
 
+function apiRoot() {
+  var path = "/";
+  try { path = location.pathname || "/"; } catch (e) {}
+  if (path.charAt(0) !== "/") path = "/" + path;
+  var parts = path.split("/");
+  if (parts.length >= 3 && parts[1] === "m" && parts[2]) return "/m/" + parts[2] + "/";
+  return "/";
+}
+function apiUrl(path) {
+  var tail = String(path || "");
+  if (tail.charAt(0) === "/") tail = tail.slice(1);
+  return apiRoot() + tail;
+}
 function api(path, opt) {
   opt = opt || {};
-  return fetch(path, {
+  return fetch(apiUrl(path), {
     method: opt.method || "GET",
     headers: opt.body ? { "Content-Type": "application/json" } : {},
     body: opt.body,
@@ -325,16 +351,16 @@ function flushKeepalive() {
     if (dayTimer && (pendingDate || S.date)) {
       var date = pendingDate || S.date;
       clearTimeout(dayTimer); dayTimer = null; pendingDate = "";
-      fetch("api/checkin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payloadFor(date)), keepalive: true, cache: "no-store" });
+      fetch(apiUrl("api/checkin"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payloadFor(date)), keepalive: true, cache: "no-store" });
     }
     if (cfgTimer && S.config) {
       clearTimeout(cfgTimer); cfgTimer = null;
-      fetch("api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(configPayload()), keepalive: true, cache: "no-store" });
+      fetch(apiUrl("api/config"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(configPayload()), keepalive: true, cache: "no-store" });
     }
     if (reviewTimer && S.week) {
       clearTimeout(reviewTimer); reviewTimer = null;
       var rev = materializeReview(S.week);
-      fetch("api/review", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ week_of: S.week, wins: rev.wins || "", slipped: rev.slipped || "", next_focus: rev.next_focus || "" }), keepalive: true, cache: "no-store" });
+      fetch(apiUrl("api/review"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ week_of: S.week, wins: rev.wins || "", slipped: rev.slipped || "", next_focus: rev.next_focus || "" }), keepalive: true, cache: "no-store" });
     }
   } catch (e) {}
 }
@@ -411,6 +437,11 @@ function render() {
   else html = viewSettings();
   $("main").innerHTML = html;
   markNav();
+  if (S.focusSheet) {
+    S.focusSheet = false;
+    var box = $("idea-text");
+    if (box) box.focus();
+  }
 }
 
 function viewToday() {
@@ -649,28 +680,495 @@ function viewCompound() {
   return html;
 }
 
-function viewProjects() {
-  var html = '<div class="stack"><div><p class="kicker">Work</p><h2>Projects</h2><p class="note">Areas, the projects inside them, and the next action for each. Checking an action does not change today’s percentage.</p></div>';
+function activePair() {
+  if (!S.openArea || !S.openProject || !S.config) return null;
+  var area = findById(S.config.projects, S.openArea);
+  var proj = area && findById(area.projects, S.openProject);
+  if (!area || !proj) {
+    S.openArea = "";
+    S.openProject = "";
+    return null;
+  }
+  return { area: area, proj: proj };
+}
+function activeProject() {
+  var pair = activePair();
+  return pair ? pair.proj : null;
+}
+function ownerClass(name) {
+  var key = String(name || "").toLowerCase();
+  if (key === "you") return "you";
+  if (key === "both") return "both";
+  if (key === "cody") return "cody";
+  if (key === "projy") return "projy";
+  return "other";
+}
+function paintOwner(input, name) {
+  input.className = "owner-select" + (name ? " " + ownerClass(name) : "");
+}
+function ownerSelect(field, owner, attrs) {
+  var names = ["You", "Cody", "Projy", "Both"];
+  var html = '<select class="owner-select' + (owner ? " " + ownerClass(owner) : "") + '" data-field="' + field + '"' + attrs + ' aria-label="Owner">';
+  html += '<option value="">Owner</option>';
+  var known = !owner;
+  for (var i = 0; i < names.length; i++) {
+    if (names[i] === owner) known = true;
+    html += "<option" + (names[i] === owner ? " selected" : "") + ">" + names[i] + "</option>";
+  }
+  if (owner && !known) html += "<option selected>" + esc(owner) + "</option>";
+  html += "</select>";
+  return html;
+}
+function orderedSteps(proj) {
+  return (proj.steps || []).slice().sort(function (a, b) { return a.num - b.num; });
+}
+function orderedChanges(proj) {
+  return (proj.changes || []).map(function (c, i) { return { c: c, i: i }; }).sort(function (a, b) {
+    if (a.c.date === b.c.date) return b.i - a.i;
+    return a.c.date < b.c.date ? 1 : -1;
+  }).map(function (row) { return row.c; });
+}
+function orderedIdeas(proj) {
+  return (proj.ideas || []).slice().sort(function (a, b) {
+    var as = a.created_at || "";
+    var bs = b.created_at || "";
+    if (as === bs) return 0;
+    return as < bs ? 1 : -1;
+  });
+}
+function shortDate(iso) {
+  if (!parseDate(iso)) return iso || "";
+  return MON[+iso.slice(5, 7) - 1].slice(0, 3) + " " + (+iso.slice(8));
+}
+function shortStamp(iso) {
+  var ms = Date.parse(iso || "");
+  if (ms !== ms) return "";
+  try {
+    return new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  } catch (e) {
+    return shortDate(String(iso || "").slice(0, 10));
+  }
+}
+function onToggle(e) {
+  var node = e.target;
+  if (!node || !node.getAttribute) return;
+  var drawer = node.getAttribute("data-drawer");
+  if (drawer) S.drawers[drawer] = !!node.open;
+  if (node.classList && node.classList.contains("it")) {
+    var rowId = node.getAttribute("data-id");
+    if (!rowId) return;
+    if (node.open) S.openRows[rowId] = true;
+    else delete S.openRows[rowId];
+  }
+}
+function barHtml(label, done, total) {
+  var max = total || 0;
+  var now = done || 0;
+  var pct = max ? Math.round(now / max * 100) : 0;
+  return '<div class="gate"><div class="gate-row"><span>' + esc(label) + '</span><span>' + now + "/" + max + '</span></div><div class="bar" role="progressbar" aria-label="' + esc(label) + '" aria-valuemin="0" aria-valuemax="' + max + '" aria-valuenow="' + now + '"><i style="width:' + pct + '%"></i></div></div>';
+}
+function countsHtml(stats) {
+  var html = '<div class="counts" aria-live="polite">';
+  html += '<span><b>' + stats.stepsDone + " / " + stats.stepsTotal + "</b> steps done</span>";
+  html += '<span><b>' + stats.openBefore + "</b> open before launch</span>";
+  html += '<span><b>' + stats.openAfter + "</b> open after launch</span>";
+  if (stats.openGeneral) html += '<span><b>' + stats.openGeneral + "</b> other open</span>";
+  html += '<span><b>' + stats.sessionDone + " / " + stats.sessionTotal + "</b> this session</span>";
+  html += "</div>";
+  return html;
+}
+function segButtons(act, current, values, labels, aria) {
+  var html = '<div class="seg" role="group" aria-label="' + esc(aria) + '">';
+  for (var i = 0; i < values.length; i++) {
+    var value = values[i];
+    html += '<button type="button" data-act="' + act + '" data-kind="' + esc(value) + '" aria-pressed="' + (value === current ? "true" : "false") + '">' + esc(labels[value] || value) + "</button>";
+  }
+  html += "</div>";
+  return html;
+}
+function kindLabels() {
+  return { all: "All", task: "Tasks", decision: "Decisions", fix: "Fixes", question: "Questions" };
+}
+function ideaFilterLabels() {
+  var labels = { all: "All", archived: "Archived" };
+  for (var i = 0; i < ROADMAP.ideaTypes.length; i++) labels[ROADMAP.ideaTypes[i]] = ROADMAP.ideaTypeLabel[ROADMAP.ideaTypes[i]];
+  return labels;
+}
+function summaryLine(proj) {
+  var stats = projectBriefStats(proj);
+  var bits = [];
+  if (stats.phase) bits.push(stats.phase);
+  else if (stats.currentTitle) bits.push(stats.currentTitle);
+  if (stats.stepsTotal) bits.push("Roadmap " + stats.stepsDone + "/" + stats.stepsTotal);
+  else bits.push("No roadmap yet");
+  if (stats.openItems) bits.push(stats.openItems + (stats.openItems === 1 ? " open item" : " open items"));
+  var next = "";
+  var actions = proj.actions || [];
+  for (var i = 0; i < actions.length; i++) {
+    if (!actions[i].done) { next = actions[i].text; break; }
+  }
+  if (next) bits.push("Next: " + next);
+  else if (!stats.openItems && stats.sessionTotal) bits.push(stats.sessionDone + "/" + stats.sessionTotal + " session");
+  return bits.join(" · ");
+}
+function taskRow(areaId, proj, task) {
+  var owner = task.owner || "";
+  var html = '<div class="task' + (task.done ? " done" : "") + '">';
+  html += '<button type="button" class="checkline" data-act="toggle-action" data-area="' + esc(areaId) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(task.id) + '" aria-pressed="' + (task.done ? "true" : "false") + '" aria-label="Mark task done"><span class="tick" aria-hidden="true"></span></button>';
+  html += '<div class="task-main">';
+  html += '<input type="text" data-field="action-text" data-area="' + esc(areaId) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(task.id) + '" maxlength="200" value="' + esc(task.text) + '" aria-label="Task">';
+  html += '<input type="text" data-field="action-hint" data-area="' + esc(areaId) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(task.id) + '" maxlength="160" value="' + esc(task.hint || "") + '" placeholder="Hint" aria-label="Hint">';
+  html += '</div><div class="task-side">';
+  html += ownerSelect("action-owner", owner, ' data-area="' + esc(areaId) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(task.id) + '"');
+  html += '<button type="button" class="btn danger" data-act="remove-action" data-area="' + esc(areaId) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(task.id) + '">Remove</button>';
+  html += "</div></div>";
+  return html;
+}
+function stepOptions(proj, item) {
+  var html = '<label class="field"><span>Step</span><select data-field="item-step" data-id="' + esc(item.id) + '" aria-label="Roadmap step"><option value="">No step</option>';
+  orderedSteps(proj).forEach(function (step) {
+    html += '<option value="' + esc(step.id) + '"' + (item.step_id === step.id ? " selected" : "") + ">Step " + step.num + " · " + esc(step.title) + "</option>";
+  });
+  html += "</select></label>";
+  return html;
+}
+function choiceSelect(field, id, label, values, labels, current) {
+  var html = '<label class="field"><span>' + esc(label) + '</span><select data-field="' + field + '" data-id="' + esc(id) + '" aria-label="' + esc(label) + '">';
+  for (var i = 0; i < values.length; i++) {
+    var value = values[i];
+    html += '<option value="' + esc(value) + '"' + (value === current ? " selected" : "") + ">" + esc(labels[value] || value) + "</option>";
+  }
+  html += "</select></label>";
+  return html;
+}
+function itemRow(proj, item) {
+  var owner = item.owner || "";
+  var html = '<details class="it' + (item.done ? " done" : "") + '" data-id="' + esc(item.id) + '"' + (S.openRows[item.id] ? " open" : "") + ">";
+  html += '<summary><span class="it-kind">' + esc(ROADMAP.kindLabel[item.kind] || item.kind) + '</span><span class="it-title">' + esc(item.title) + '</span><span class="it-meta">';
+  if (owner) html += '<span class="who ' + ownerClass(owner) + '">' + esc(owner) + "</span>";
+  html += '</span></summary><div class="it-body">';
+  html += '<input type="text" data-field="item-title" data-id="' + esc(item.id) + '" maxlength="160" value="' + esc(item.title) + '" aria-label="Item title">';
+  html += '<textarea data-field="item-detail" data-id="' + esc(item.id) + '" maxlength="800" aria-label="Item detail" placeholder="Detail">' + esc(item.detail || "") + "</textarea>";
+  html += '<div class="row">';
+  html += choiceSelect("item-kind", item.id, "Kind", ROADMAP.kinds, ROADMAP.kindLabel, item.kind);
+  html += choiceSelect("item-group", item.id, "When", ROADMAP.groups, ROADMAP.groupLabel, item.group);
+  html += stepOptions(proj, item);
+  html += '</div><div class="task-side">';
+  html += ownerSelect("item-owner", owner, ' data-id="' + esc(item.id) + '"');
+  html += '<button type="button" class="checkline slim" data-act="toggle-item" data-id="' + esc(item.id) + '" aria-pressed="' + (item.done ? "true" : "false") + '"><span class="tick" aria-hidden="true"></span><span>' + (item.done ? "Done" : "Mark done") + "</span></button>";
+  html += '<button type="button" class="btn danger" data-act="remove-item" data-id="' + esc(item.id) + '">Remove</button>';
+  html += "</div></div></details>";
+  return html;
+}
+function stepBarHtml(proj, steps) {
+  var step = null;
+  for (var i = 0; i < steps.length; i++) if (steps[i].id === S.stepFilter) step = steps[i];
+  if (!step) return '<div class="stepbar"><p class="note" style="margin:0">Tap a step to filter open items and update its status.</p></div>';
+  var open = selectProjectItems(proj, { stepId: step.id, kind: "all", done: false }).length;
+  var html = '<div class="stepbar"><span class="faint">Step ' + step.num + '</span>';
+  html += '<input type="text" class="grow" data-field="step-title" data-id="' + esc(step.id) + '" maxlength="80" value="' + esc(step.title) + '" aria-label="Step title">';
+  html += '<span class="faint">' + open + " open</span>";
+  html += '<select data-field="step-status" data-id="' + esc(step.id) + '" aria-label="Step status">';
+  for (var n = 0; n < ROADMAP.stepStatus.length; n++) {
+    var key = ROADMAP.stepStatus[n];
+    html += '<option value="' + key + '"' + (key === step.status ? " selected" : "") + ">" + esc(ROADMAP.stepStatusLabel[key]) + "</option>";
+  }
+  html += "</select>";
+  html += '<button type="button" class="btn" data-act="cycle-step" data-id="' + esc(step.id) + '">Cycle</button>';
+  html += '<button type="button" class="icon-btn" data-act="move-step" data-id="' + esc(step.id) + '" data-dir="-1" aria-label="Move step earlier"' + (steps[0].id === step.id ? " disabled" : "") + ">‹</button>";
+  html += '<button type="button" class="icon-btn" data-act="move-step" data-id="' + esc(step.id) + '" data-dir="1" aria-label="Move step later"' + (steps[steps.length - 1].id === step.id ? " disabled" : "") + ">›</button>";
+  html += '<button type="button" class="btn danger" data-act="remove-step" data-id="' + esc(step.id) + '">Remove</button>';
+  html += '<button type="button" class="linkish" data-act="clear-step">Clear filter</button></div>';
+  html += '<textarea class="compact" data-field="step-detail" data-id="' + esc(step.id) + '" maxlength="400" aria-label="Step detail" placeholder="Step detail">' + esc(step.detail || "") + "</textarea>";
+  return html;
+}
+function roadmapHtml(proj) {
+  var steps = orderedSteps(proj);
+  var stats = projectBriefStats(proj);
+  var here = {};
+  (stats.hereIds || []).forEach(function (id) { here[id] = true; });
+  var html = '<section class="stack" aria-labelledby="road-h"><div class="head-row"><h3 id="road-h">Roadmap</h3><div class="row">';
+  html += '<button type="button" class="btn" data-act="open-idea" data-ctx="Roadmap">+ Note idea</button>';
+  html += '<button type="button" class="btn" data-act="add-step">Add step</button></div></div>';
+  if (!steps.length) html += '<p class="empty">No roadmap steps yet. Add the first step to track the path.</p>';
+  else {
+    html += '<div class="road-scroll"><div class="road">';
+    steps.forEach(function (step) {
+      var cls = "step-cell " + (step.status === "in_progress" ? "in_progress" : step.status);
+      if (S.stepFilter === step.id) cls += " sel";
+      var label = "Step " + step.num + ": " + step.title + ". " + (ROADMAP.stepStatusLabel[step.status] || "");
+      html += '<div class="step-col"><button type="button" class="' + cls + '" data-act="pick-step" data-id="' + esc(step.id) + '" aria-pressed="' + (S.stepFilter === step.id ? "true" : "false") + '" aria-label="' + esc(label) + '">';
+      html += '<span class="n">' + step.num + '</span><span class="l">' + esc(step.title) + "</span></button>";
+      if (here[step.id]) html += '<div class="here">You are here</div>';
+      html += "</div>";
+    });
+    html += '</div></div><div class="road-legend"><span><i class="sw done"></i>Done</span><span><i class="sw prog"></i>In progress</span><span><i class="sw todo"></i>Not started</span></div>';
+  }
+  html += stepBarHtml(proj, steps);
+  html += "</section>";
+  return html;
+}
+function sessionHtml(area, proj, stats) {
+  var html = '<section class="card current stack" aria-labelledby="session-h"><div class="head-row"><h3 id="session-h">Current session</h3>';
+  html += '<button type="button" class="btn" data-act="open-idea" data-ctx="Current session">+ Note idea</button></div>';
+  html += '<input type="text" class="quiet" data-field="session-note" maxlength="160" value="' + esc(proj.session_note || "") + '" placeholder="Session note" aria-label="Session note">';
+  html += '<p class="note" style="margin:0">These checks stay on the project. They do not change today’s percentage.</p>';
+  var actions = proj.actions || [];
+  if (!actions.length) html += '<p class="muted">No tasks in this session yet.</p>';
+  else {
+    html += "<div>";
+    actions.forEach(function (task) { html += taskRow(area.id, proj, task); });
+    html += "</div>";
+  }
+  html += '<button type="button" class="btn" data-act="add-action" data-area="' + esc(area.id) + '" data-project="' + esc(proj.id) + '">Add task</button>';
+  html += barHtml("This session", stats.sessionDone, stats.sessionTotal);
+  html += "</section>";
+  return html;
+}
+function openItemsHtml(proj) {
+  var kind = S.kindFilter || "all";
+  var stepId = S.stepFilter || "";
+  var open = selectProjectItems(proj, { stepId: stepId, kind: kind, done: false });
+  var groups = groupOpenItems(open);
+  var html = '<section class="stack" aria-labelledby="items-h"><div class="head-row"><h3 id="items-h">Open items</h3><div class="row">';
+  html += '<button type="button" class="btn" data-act="open-idea" data-ctx="Open items">+ Note idea</button>';
+  html += '<button type="button" class="btn" data-act="add-item">Add item</button></div></div>';
+  html += segButtons("kind-filter", kind, ["all"].concat(ROADMAP.kinds), kindLabels(), "Kind");
+  if (stepId) {
+    var step = findById(proj.steps || [], stepId);
+    var name = step ? "step " + step.num + " · " + step.title : "this step";
+    html += '<div class="stepbar filter-note"><span>Showing ' + esc(name) + '</span><button type="button" class="linkish" data-act="clear-step">Clear filter</button></div>';
+  }
+  if (!open.length) html += '<p class="empty">' + (proj.items && proj.items.length ? "Nothing open for this filter." : "No open items yet. Add a task, decision, fix, or question.") + "</p>";
+  else {
+    html += '<div class="stack">';
+    groups.forEach(function (group) {
+      html += '<div class="group"><span class="kicker">' + esc(group.label) + " · " + group.items.length + '</span><div class="list">';
+      group.items.forEach(function (item) { html += itemRow(proj, item); });
+      html += "</div></div>";
+    });
+    html += "</div>";
+  }
+  html += "</section>";
+  return html;
+}
+function doneDrawer(proj) {
+  var done = selectProjectItems(proj, { stepId: S.stepFilter || "", kind: S.kindFilter || "all", done: true });
+  var aside = String(done.length) + (S.stepFilter ? " in this step" : "");
+  var html = '<details class="drawer" data-drawer="done"' + (S.drawers.done ? " open" : "") + ">";
+  html += '<summary><h3>Done</h3><span class="aside">' + esc(aside) + "</span></summary>";
+  if (!done.length) html += '<p class="muted">Nothing done yet.</p>';
+  else {
+    html += '<div class="list">';
+    done.forEach(function (item) { html += itemRow(proj, item); });
+    html += "</div>";
+  }
+  html += "</details>";
+  return html;
+}
+function changesDrawer(proj) {
+  var changes = orderedChanges(proj);
+  var aside = changes.length ? "last " + shortDate(changes[0].date) : "";
+  var html = '<details class="drawer" data-drawer="log"' + (S.drawers.log ? " open" : "") + ">";
+  html += '<summary><h3>Recent changes</h3><span class="aside">' + esc(aside) + "</span></summary>";
+  html += '<div class="row"><input type="date" data-field="change-date" value="' + esc(S.today || "") + '" min="2000-01-01" max="2100-12-31" aria-label="Change date">';
+  html += '<input type="text" class="grow" data-field="change-text" maxlength="300" placeholder="What changed" aria-label="Change">';
+  html += '<button type="button" class="btn" data-act="add-change">Log</button></div>';
+  if (!changes.length) html += '<p class="muted">Changes you log show up here.</p>';
+  else {
+    html += '<ol class="log">';
+    changes.forEach(function (change) {
+      html += '<li><time datetime="' + esc(change.date) + '">' + esc(shortDate(change.date)) + "</time><span>" + esc(change.text) + '</span><button type="button" class="linkish" data-act="remove-change" data-id="' + esc(change.id) + '">Remove</button></li>';
+    });
+    html += "</ol>";
+  }
+  html += "</details>";
+  return html;
+}
+function ideaVisible(idea) {
+  if (S.ideaFilter === "archived") return idea.archived === true;
+  if (idea.archived === true) return false;
+  if (!S.ideaFilter || S.ideaFilter === "all") return true;
+  return idea.type === S.ideaFilter;
+}
+function ideaBank(proj) {
+  var ideas = orderedIdeas(proj).filter(ideaVisible);
+  var activeCount = 0;
+  (proj.ideas || []).forEach(function (idea) { if (idea.archived !== true) activeCount++; });
+  var html = '<section class="card stack" aria-labelledby="bank-h"><div class="head-row"><h3 id="bank-h">Idea bank';
+  if (activeCount) html += ' <span class="faint">· ' + activeCount + "</span>";
+  html += '</h3><button type="button" class="btn" data-act="open-idea" data-ctx="General">+ Note idea</button></div>';
+  html += segButtons("idea-filter", S.ideaFilter || "all", ["all"].concat(ROADMAP.ideaTypes, ["archived"]), ideaFilterLabels(), "Idea type");
+  if (!ideas.length) html += '<p class="empty">No ideas yet. Use + Note idea and it lands here.</p>';
+  else {
+    html += '<ul class="ideas">';
+    ideas.forEach(function (idea) {
+      var type = ROADMAP.ideaTypeLabel[idea.type] ? idea.type : "idea";
+      html += '<li class="idea"><div class="idea-top"><span class="tag ' + type + '">' + esc(ROADMAP.ideaTypeLabel[type] || type) + '</span><span class="row">';
+      if (idea.archived === true) html += '<button type="button" class="linkish" data-act="restore-idea" data-id="' + esc(idea.id) + '">Restore</button>';
+      else html += '<button type="button" class="linkish" data-act="archive-idea" data-id="' + esc(idea.id) + '">Archive</button>';
+      html += '<button type="button" class="linkish" data-act="remove-idea" data-id="' + esc(idea.id) + '">Delete</button></span></div>';
+      html += "<p>" + esc(idea.text) + "</p>";
+      var meta = [];
+      if (idea.context) meta.push("From " + idea.context);
+      var when = shortStamp(idea.created_at);
+      if (when) meta.push(when);
+      if (meta.length) html += '<span class="faint">' + esc(meta.join(" · ")) + "</span>";
+      html += "</li>";
+    });
+    html += "</ul>";
+  }
+  html += "</section>";
+  return html;
+}
+function ideaSheet() {
+  if (!S.sheetOpen) return "";
+  var html = '<div class="scrim" data-act="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="sheet-in">';
+  html += '<h3 id="sheet-title">Note an idea</h3>';
+  html += '<textarea id="idea-text" data-field="idea-text" maxlength="2000" placeholder="What did you notice or think of?" aria-label="Idea">' + esc(S.ideaText || "") + "</textarea>";
+  if (S.sheetError) html += '<p class="banner" id="sheet-err">' + esc(S.sheetError) + "</p>";
+  html += '<div class="seg" role="group" aria-label="Type">';
+  for (var i = 0; i < ROADMAP.ideaTypes.length; i++) {
+    var type = ROADMAP.ideaTypes[i];
+    html += '<button type="button" data-act="idea-type" data-type="' + type + '" aria-pressed="' + (S.ideaType === type ? "true" : "false") + '">' + esc(ROADMAP.ideaTypeLabel[type]) + "</button>";
+  }
+  html += '</div><label class="field"><span>From</span><select data-field="idea-context" aria-label="Context">';
+  for (var c = 0; c < ROADMAP.ideaContexts.length; c++) {
+    var ctx = ROADMAP.ideaContexts[c];
+    html += '<option value="' + esc(ctx) + '"' + (ctx === S.ideaContext ? " selected" : "") + ">" + esc(ctx) + "</option>";
+  }
+  html += '</select></label><div class="row" style="justify-content:flex-end">';
+  html += '<button type="button" class="btn" data-act="close-sheet">Cancel</button>';
+  html += '<button type="button" class="btn primary" data-act="save-idea">Save idea</button></div></div></div>';
+  return html;
+}
+function showSheetError(message) {
+  S.sheetError = message;
+  S.focusSheet = true;
+  S.sheetOpen = true;
+  setStatus("error", message);
+  render();
+}
+function saveIdea() {
+  var proj = activeProject();
+  if (!proj) return;
+  var text = String(S.ideaText || "").trim();
+  if (!text) { showSheetError("Write the idea first"); return; }
+  if (text.length > 2000) { showSheetError("Idea is too long"); return; }
+  proj.ideas = proj.ideas || [];
+  if (proj.ideas.length >= 50) { showSheetError("The idea bank is full. Delete one, then save."); return; }
+  var type = ROADMAP.ideaTypes.indexOf(S.ideaType) >= 0 ? S.ideaType : "idea";
+  var context = ROADMAP.ideaContexts.indexOf(S.ideaContext) >= 0 ? S.ideaContext : "General";
+  proj.ideas.push({ id: nid("i"), text: text, type: type, context: context, created_at: new Date().toISOString() });
+  S.ideaText = "";
+  S.ideaType = "idea";
+  S.ideaContext = "General";
+  S.sheetError = "";
+  S.sheetOpen = false;
+  saveConfigSoon(true);
+  render();
+}
+function addStep() {
+  var proj = activeProject();
+  if (!proj) return;
+  var steps = proj.steps || [];
+  if (steps.length >= 24) { setStatus("error", "Too many roadmap steps"); return; }
+  var num = 1;
+  for (var i = 0; i < steps.length; i++) if (steps[i].num >= num) num = steps[i].num + 1;
+  var stepId = nid("s");
+  steps.push({ id: stepId, num: num, title: "New step", status: "todo" });
+  proj.steps = steps;
+  S.stepFilter = stepId;
+  saveConfigSoon(true);
+  render();
+}
+function removeStep(id) {
+  var proj = activeProject();
+  if (!proj) return;
+  proj.steps = (proj.steps || []).filter(function (step) { return step.id !== id; });
+  (proj.items || []).forEach(function (item) { if (item.step_id === id) delete item.step_id; });
+  if (S.stepFilter === id) S.stepFilter = "";
+  saveConfigSoon(true);
+  render();
+}
+function moveStep(id, dir) {
+  var proj = activeProject();
+  if (!proj) return;
+  var steps = orderedSteps(proj);
+  var index = -1;
+  for (var n = 0; n < steps.length; n++) if (steps[n].id === id) index = n;
+  var next = index + dir;
+  if (index < 0 || next < 0 || next >= steps.length) return;
+  var tmp = steps[index].num;
+  steps[index].num = steps[next].num;
+  steps[next].num = tmp;
+  proj.steps = steps;
+  saveConfigSoon(true);
+  render();
+}
+function cycleStep(id) {
+  var proj = activeProject();
+  var step = proj && findById(proj.steps, id);
+  if (!step) return;
+  step.status = nextStepStatus(step.status);
+  saveConfigSoon(true);
+  render();
+}
+function addItem() {
+  var proj = activeProject();
+  if (!proj) return;
+  proj.items = proj.items || [];
+  if (proj.items.length >= 50) { setStatus("error", "Too many open items"); return; }
+  var kind = "task";
+  if (S.kindFilter && ROADMAP.kinds.indexOf(S.kindFilter) >= 0) kind = S.kindFilter;
+  var item = { id: nid("m"), title: "New item", kind: kind, group: "general", done: false };
+  if (S.stepFilter && findById(proj.steps, S.stepFilter)) item.step_id = S.stepFilter;
+  proj.items.push(item);
+  S.openRows[item.id] = true;
+  saveConfigSoon(true);
+  render();
+}
+function addChange() {
+  var proj = activeProject();
+  if (!proj) return;
+  var dateEl = document.querySelector("[data-field='change-date']");
+  var textEl = document.querySelector("[data-field='change-text']");
+  var date = dateEl ? dateEl.value : "";
+  var text = textEl ? String(textEl.value || "").trim() : "";
+  if (!parseDate(date)) { setStatus("error", "Change date must be a real day"); return; }
+  if (!text) { setStatus("error", "Write the change first"); return; }
+  if (text.length > 300) { setStatus("error", "Change is too long"); return; }
+  proj.changes = proj.changes || [];
+  if (proj.changes.length >= 40) { setStatus("error", "Too many recent changes"); return; }
+  proj.changes.push({ id: nid("c"), date: date, text: text });
+  S.drawers.log = true;
+  saveConfigSoon(true);
+  render();
+}
+function viewAreas() {
+  var html = '<div class="stack"><div><p class="kicker">Work</p><h2>Projects</h2><p class="note">Areas and the projects inside them. Open a project for its roadmap, session, and idea bank. Checking a project task does not change today’s percentage.</p></div>';
   (S.config.projects || []).forEach(function (area, ai) {
-    html += '<section class="card"><div class="subhead"><input type="text" data-field="area-name" data-id="' + esc(area.id) + '" maxlength="80" value="' + esc(area.name) + '" aria-label="Area name">';
+    html += '<section class="card"><div class="head-row"><input type="text" class="grow" data-field="area-name" data-id="' + esc(area.id) + '" maxlength="80" value="' + esc(area.name) + '" aria-label="Area name">';
     html += '<div class="row">';
-    html += '<button type="button" class="icon-btn" data-act="move-area" data-id="' + esc(area.id) + '" data-dir="-1" aria-label="Move area up"' + (ai === 0 ? " disabled" : "") + '>↑</button>';
-    html += '<button type="button" class="icon-btn" data-act="move-area" data-id="' + esc(area.id) + '" data-dir="1" aria-label="Move area down"' + (ai === S.config.projects.length - 1 ? " disabled" : "") + '>↓</button>';
+    html += '<button type="button" class="icon-btn" data-act="move-area" data-id="' + esc(area.id) + '" data-dir="-1" aria-label="Move area up"' + (ai === 0 ? " disabled" : "") + ">↑</button>";
+    html += '<button type="button" class="icon-btn" data-act="move-area" data-id="' + esc(area.id) + '" data-dir="1" aria-label="Move area down"' + (ai === S.config.projects.length - 1 ? " disabled" : "") + ">↓</button>";
     html += '<button type="button" class="btn danger" data-act="remove-area" data-id="' + esc(area.id) + '">Remove</button></div></div>';
     if (!area.projects || !area.projects.length) html += '<p class="muted">No projects yet.</p>';
     (area.projects || []).forEach(function (proj, pi) {
-      html += '<div class="card" style="margin-top:10px;box-shadow:none"><div class="subhead"><input type="text" data-field="project-name" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" maxlength="120" value="' + esc(proj.name) + '" aria-label="Project name">';
+      var stats = projectBriefStats(proj);
+      html += '<div class="card" style="margin-top:10px;box-shadow:none"><div class="head-row">';
+      html += '<input type="text" class="grow" data-field="project-name" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" maxlength="120" value="' + esc(proj.name) + '" aria-label="Project name">';
       html += '<div class="row">';
-      html += '<button type="button" class="icon-btn" data-act="move-project" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" data-dir="-1" aria-label="Move project up"' + (pi === 0 ? " disabled" : "") + '>↑</button>';
-      html += '<button type="button" class="icon-btn" data-act="move-project" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" data-dir="1" aria-label="Move project down">↓</button>';
+      html += '<button type="button" class="icon-btn" data-act="move-project" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" data-dir="-1" aria-label="Move project up"' + (pi === 0 ? " disabled" : "") + ">↑</button>";
+      html += '<button type="button" class="icon-btn" data-act="move-project" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" data-dir="1" aria-label="Move project down"' + (pi === area.projects.length - 1 ? " disabled" : "") + ">↓</button>";
+      html += '<button type="button" class="btn" data-act="open-project" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" aria-label="Open roadmap for ' + esc(proj.name) + '">Open</button>';
       html += '<button type="button" class="btn danger" data-act="remove-project" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '">Remove</button></div></div>';
-      (proj.actions || []).forEach(function (act) {
-        html += '<div class="action" style="margin-top:8px"><button type="button" class="checkline" style="width:auto;min-width:44px;padding:8px" data-act="toggle-action" data-area="' + esc(area.id) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(act.id) + '" aria-pressed="' + (act.done ? "true" : "false") + '" aria-label="Mark next action done"><span class="tick" aria-hidden="true"></span></button>';
-        html += '<input type="text" data-field="action-text" data-area="' + esc(area.id) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(act.id) + '" maxlength="200" value="' + esc(act.text) + '" aria-label="Next action">';
-        html += '<button type="button" class="btn danger" data-act="remove-action" data-area="' + esc(area.id) + '" data-project="' + esc(proj.id) + '" data-id="' + esc(act.id) + '">Remove</button></div>';
-      });
-      html += '<button type="button" class="btn" style="margin-top:8px" data-act="add-action" data-area="' + esc(area.id) + '" data-project="' + esc(proj.id) + '">Add next action</button>';
-      html += '</div>';
+      html += '<p class="note">' + esc(summaryLine(proj)) + "</p>";
+      if (stats.stepsTotal) {
+        var pct = Math.round(stats.stepsDone / stats.stepsTotal * 100);
+        html += '<div class="bar mini-bar" role="progressbar" aria-label="Roadmap progress" aria-valuemin="0" aria-valuemax="' + stats.stepsTotal + '" aria-valuenow="' + stats.stepsDone + '"><i style="width:' + pct + '%"></i></div>';
+      }
+      html += "</div>";
     });
     html += '<button type="button" class="btn" style="margin-top:12px" data-act="add-project" data-area="' + esc(area.id) + '">Add project</button></section>';
   });
@@ -707,6 +1205,34 @@ function viewDirectory() {
   return html;
 }
 
+function viewBrief(area, proj) {
+  var stats = projectBriefStats(proj);
+  var html = '<div class="stack brief"><div><button type="button" class="btn" data-act="close-project">Back</button></div><div class="stack">';
+  html += '<input type="text" class="quiet phase" data-field="phase" maxlength="80" value="' + esc(proj.phase || "") + '" placeholder="Phase" aria-label="Phase">';
+  html += '<input type="text" class="quiet title" data-field="project-name" data-area="' + esc(area.id) + '" data-id="' + esc(proj.id) + '" maxlength="120" value="' + esc(proj.name) + '" aria-label="Project name">';
+  html += '<div class="brief-meta">';
+  html += '<input type="text" class="quiet" data-field="subtitle" maxlength="140" value="' + esc(proj.subtitle || "") + '" placeholder="Subtitle" aria-label="Subtitle">';
+  html += '<input type="text" class="quiet chip-input" data-field="target" maxlength="48" value="' + esc(proj.target || "") + '" placeholder="Target" aria-label="Target">';
+  html += "</div>";
+  html += barHtml("Roadmap", stats.stepsDone, stats.stepsTotal);
+  html += countsHtml(stats);
+  html += "</div>";
+  html += roadmapHtml(proj);
+  html += sessionHtml(area, proj, stats);
+  html += openItemsHtml(proj);
+  html += doneDrawer(proj);
+  html += changesDrawer(proj);
+  html += ideaBank(proj);
+  html += '<button type="button" class="fab" data-act="open-idea" data-ctx="General" aria-label="Note idea">+ Note idea</button>';
+  html += ideaSheet();
+  html += "</div>";
+  return html;
+}
+function viewProjects() {
+  var pair = activePair();
+  if (pair) return viewBrief(pair.area, pair.proj);
+  return viewAreas();
+}
 function viewSunday() {
   var rev = S.reviews[S.week] || { wins: "", slipped: "", next_focus: "" };
   var keys = Object.keys(S.reviews).sort().reverse();
@@ -789,6 +1315,8 @@ function goDate(date) {
 }
 function setView(name) {
   flushAll();
+  S.sheetOpen = false;
+  S.sheetError = "";
   S.view = name;
   if (name === "month") {
     var dates = monthDates(S.month);
@@ -934,6 +1462,7 @@ function onClick(e) {
   if (act === "remove-area") {
     if (!confirm("Remove this area and its projects?")) return;
     S.config.projects = S.config.projects.filter(function (a) { return a.id !== id; });
+    if (S.openArea === id) { S.openArea = ""; S.openProject = ""; S.sheetOpen = false; }
     saveConfigSoon(true);
     render();
     return;
@@ -955,6 +1484,11 @@ function onClick(e) {
     var areaR = findById(S.config.projects, t.getAttribute("data-area"));
     if (!areaR) return;
     areaR.projects = areaR.projects.filter(function (p) { return p.id !== id; });
+    if (S.openArea === areaR.id && S.openProject === id) {
+      S.openArea = "";
+      S.openProject = "";
+      S.sheetOpen = false;
+    }
     saveConfigSoon(true);
     render();
     return;
@@ -989,8 +1523,147 @@ function onClick(e) {
     var actn = projT && findById(projT.actions, id);
     if (!actn) return;
     actn.done = !actn.done;
-    t.setAttribute("aria-pressed", actn.done ? "true" : "false");
     saveConfigSoon(true);
+    render();
+    return;
+  }
+  if (act === "open-project") {
+    S.openArea = t.getAttribute("data-area");
+    S.openProject = id;
+    S.stepFilter = "";
+    S.kindFilter = "all";
+    S.ideaFilter = "all";
+    S.sheetOpen = false;
+    S.openRows = {};
+    render();
+    window.scrollTo(0, 0);
+    return;
+  }
+  if (act === "close-project") {
+    S.openArea = "";
+    S.openProject = "";
+    S.stepFilter = "";
+    S.sheetOpen = false;
+    render();
+    window.scrollTo(0, 0);
+    return;
+  }
+  if (act === "pick-step") {
+    S.stepFilter = S.stepFilter === id ? "" : id;
+    render();
+    return;
+  }
+  if (act === "clear-step") {
+    S.stepFilter = "";
+    render();
+    return;
+  }
+  if (act === "kind-filter") {
+    S.kindFilter = t.getAttribute("data-kind") || "all";
+    render();
+    return;
+  }
+  if (act === "idea-filter") {
+    S.ideaFilter = t.getAttribute("data-kind") || "all";
+    render();
+    return;
+  }
+  if (act === "idea-type") {
+    S.ideaType = t.getAttribute("data-type") || "idea";
+    var typeButtons = t.parentNode ? t.parentNode.querySelectorAll("button") : [];
+    for (var ti = 0; ti < typeButtons.length; ti++) {
+      typeButtons[ti].setAttribute("aria-pressed", typeButtons[ti] === t ? "true" : "false");
+    }
+    return;
+  }
+  if (act === "open-idea") {
+    S.ideaContext = t.getAttribute("data-ctx") || "General";
+    S.sheetError = "";
+    S.sheetOpen = true;
+    S.focusSheet = true;
+    render();
+    return;
+  }
+  if (act === "close-sheet") {
+    S.sheetOpen = false;
+    S.sheetError = "";
+    render();
+    return;
+  }
+  if (act === "save-idea") {
+    saveIdea();
+    return;
+  }
+  if (act === "add-step") {
+    addStep();
+    return;
+  }
+  if (act === "remove-step") {
+    if (!confirm("Remove this roadmap step?")) return;
+    removeStep(id);
+    return;
+  }
+  if (act === "move-step") {
+    moveStep(id, dir);
+    return;
+  }
+  if (act === "cycle-step") {
+    cycleStep(id);
+    return;
+  }
+  if (act === "add-item") {
+    addItem();
+    return;
+  }
+  if (act === "toggle-item") {
+    var itemT = activeProject();
+    var oneT = itemT && findById(itemT.items, id);
+    if (!oneT) return;
+    oneT.done = !oneT.done;
+    saveConfigSoon(true);
+    render();
+    return;
+  }
+  if (act === "remove-item") {
+    if (!confirm("Remove this item?")) return;
+    var itemR = activeProject();
+    if (!itemR) return;
+    itemR.items = (itemR.items || []).filter(function (item) { return item.id !== id; });
+    delete S.openRows[id];
+    saveConfigSoon(true);
+    render();
+    return;
+  }
+  if (act === "add-change") {
+    addChange();
+    return;
+  }
+  if (act === "remove-change") {
+    if (!confirm("Remove this change?")) return;
+    var changeP = activeProject();
+    if (!changeP) return;
+    changeP.changes = (changeP.changes || []).filter(function (c) { return c.id !== id; });
+    saveConfigSoon(true);
+    render();
+    return;
+  }
+  if (act === "archive-idea" || act === "restore-idea") {
+    var ideaP = activeProject();
+    var idea = ideaP && findById(ideaP.ideas, id);
+    if (!idea) return;
+    if (act === "archive-idea") idea.archived = true;
+    else delete idea.archived;
+    saveConfigSoon(true);
+    render();
+    return;
+  }
+  if (act === "remove-idea") {
+    if (!confirm("Delete this idea?")) return;
+    var ideaR = activeProject();
+    if (!ideaR) return;
+    ideaR.ideas = (ideaR.ideas || []).filter(function (ideaRow) { return ideaRow.id !== id; });
+    saveConfigSoon(true);
+    render();
     return;
   }
   if (act === "add-pillar") {
@@ -1176,6 +1849,85 @@ function onInput(e) {
     saveConfigSoon(false);
     return;
   }
+  if (field === "action-hint" || field === "action-owner") {
+    var areaH = findById(S.config.projects, t.getAttribute("data-area"));
+    var projH = areaH && findById(areaH.projects, t.getAttribute("data-project"));
+    var actionH = projH && findById(projH.actions, id);
+    if (!actionH) return;
+    var extra = t.value.trim();
+    var key = field === "action-hint" ? "hint" : "owner";
+    if (extra) actionH[key] = extra;
+    else delete actionH[key];
+    if (field === "action-owner") paintOwner(t, extra);
+    saveConfigSoon(false);
+    return;
+  }
+  if (field === "phase" || field === "subtitle" || field === "target" || field === "session-note") {
+    var brief = activeProject();
+    if (!brief) return;
+    var briefValue = t.value.trim();
+    var briefKey = field === "session-note" ? "session_note" : field;
+    if (briefValue) brief[briefKey] = briefValue;
+    else delete brief[briefKey];
+    saveConfigSoon(false);
+    return;
+  }
+  if (field === "step-title") {
+    if (!requireName(t.value, "Roadmap step")) return;
+    var stepP = activeProject();
+    var step = stepP && findById(stepP.steps, id);
+    if (step) step.title = t.value.trim();
+    saveConfigSoon(false);
+    return;
+  }
+  if (field === "step-detail") {
+    var stepD = activeProject();
+    var stepRow = stepD && findById(stepD.steps, id);
+    if (!stepRow) return;
+    var stepDetail = t.value.trim();
+    if (stepDetail) stepRow.detail = stepDetail;
+    else delete stepRow.detail;
+    saveConfigSoon(false);
+    return;
+  }
+  if (field === "item-title") {
+    if (!requireName(t.value, "Item title")) return;
+    var itemP = activeProject();
+    var item = itemP && findById(itemP.items, id);
+    if (item) item.title = t.value.trim();
+    saveConfigSoon(false);
+    return;
+  }
+  if (field === "item-detail") {
+    var itemD = activeProject();
+    var itemRow = itemD && findById(itemD.items, id);
+    if (!itemRow) return;
+    var itemDetail = t.value.trim();
+    if (itemDetail) itemRow.detail = itemDetail;
+    else delete itemRow.detail;
+    saveConfigSoon(false);
+    return;
+  }
+  if (field === "item-owner") {
+    var itemO = activeProject();
+    var owned = itemO && findById(itemO.items, id);
+    if (!owned) return;
+    var ownerName = t.value.trim();
+    if (ownerName) owned.owner = ownerName;
+    else delete owned.owner;
+    paintOwner(t, ownerName);
+    saveConfigSoon(false);
+    return;
+  }
+  if (field === "idea-text") {
+    S.ideaText = t.value;
+    if (S.sheetError) {
+      S.sheetError = "";
+      var sheetErr = $("sheet-err");
+      if (sheetErr) sheetErr.remove();
+    }
+    return;
+  }
   if (field === "objective-text") {
     if (!requireName(t.value, "Objective")) return;
     var objective = findById(S.config.objectives, id);
@@ -1209,6 +1961,36 @@ function onChange(e) {
     saveConfigSoon(true);
     return;
   }
+  if (field === "step-status") {
+    var statusP = activeProject();
+    var statusStep = statusP && findById(statusP.steps, t.getAttribute("data-id"));
+    if (!statusStep) return;
+    if (ROADMAP.stepStatus.indexOf(t.value) < 0) return;
+    statusStep.status = t.value;
+    saveConfigSoon(true);
+    render();
+    return;
+  }
+  if (field === "item-kind" || field === "item-group" || field === "item-step") {
+    var kindP = activeProject();
+    var kindItem = kindP && findById(kindP.items, t.getAttribute("data-id"));
+    if (!kindItem) return;
+    if (field === "item-kind") {
+      if (ROADMAP.kinds.indexOf(t.value) < 0) return;
+      kindItem.kind = t.value;
+    } else if (field === "item-group") {
+      if (ROADMAP.groups.indexOf(t.value) < 0) return;
+      kindItem.group = t.value;
+    } else if (t.value) kindItem.step_id = t.value;
+    else delete kindItem.step_id;
+    saveConfigSoon(true);
+    render();
+    return;
+  }
+  if (field === "idea-context") {
+    S.ideaContext = t.value;
+    return;
+  }
   if (field === "mark-solar") {
     var item = findById(S.config.timeline, t.getAttribute("data-id"));
     if (!item) return;
@@ -1240,6 +2022,14 @@ function bindChrome() {
   $("main").addEventListener("click", onClick);
   $("main").addEventListener("input", onInput);
   $("main").addEventListener("change", onChange);
+  $("main").addEventListener("toggle", onToggle, true);
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && S.sheetOpen) {
+      S.sheetOpen = false;
+      S.sheetError = "";
+      render();
+    }
+  });
   window.addEventListener("pagehide", flushKeepalive);
   applyTheme(themeName());
 }
